@@ -63,7 +63,7 @@ def create_app(
                 await task
         engine.dispose()
 
-    app = FastAPI(title="Reel DM Automation", lifespan=lifespan, docs_url="/api/docs", openapi_url="/api/openapi.json")
+    app = FastAPI(title="StillTyping", lifespan=lifespan, docs_url="/api/docs", openapi_url="/api/openapi.json")
     app.state.ctx = ctx
     app.add_middleware(
         SessionMiddleware,

@@ -1,6 +1,6 @@
-# ca-backend: Reel DM Automation API
+# ca-backend: StillTyping API
 
-Python (FastAPI) backend for **Reel DM Automation**: when someone comments a keyword (like `link`)
+Python (FastAPI) backend for **StillTyping**: when someone comments a keyword (like `link`)
 on an Instagram reel, they automatically get a DM.
 The React dashboard lives in [ca-frontend](https://github.com/admin-stilltyping/ca-frontend).
 
