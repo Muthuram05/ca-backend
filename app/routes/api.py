@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session
 from ..deps import current_account, get_ctx, get_db
 from ..instagram import InstagramError
 from ..matcher import parse_keywords, preview
+from ..security import analytics_id
 from ..models import Account, Activity, Rule, as_utc
 from ..services import AppContext, account_stats, delete_account_data, resubscribe_webhooks
 
@@ -114,9 +115,11 @@ class ActivityOut(BaseModel):
 # ---------- Account ----------
 
 
-def _me(db: Session, account: Account) -> dict:
+def _me(db: Session, account: Account, secret: str = "") -> dict:
     return {
         "ig_user_id": account.ig_user_id,
+        # Product analytics identifies people by this, never by the Instagram id
+        "analytics_id": analytics_id(secret, account.ig_user_id),
         "username": account.username,
         "name": account.name,
         "profile_picture_url": account.profile_picture_url,
@@ -129,8 +132,12 @@ def _me(db: Session, account: Account) -> dict:
 
 
 @router.get("/me")
-def me(db: Session = Depends(get_db), account: Account = Depends(current_account)):
-    return _me(db, account)
+def me(
+    db: Session = Depends(get_db),
+    account: Account = Depends(current_account),
+    ctx: AppContext = Depends(get_ctx),
+):
+    return _me(db, account, ctx.settings.session_secret)
 
 
 @router.post("/account/resubscribe")
@@ -141,7 +148,7 @@ def resubscribe(
 ):
     resubscribe_webhooks(ctx, account.ig_user_id)
     db.refresh(account)
-    return _me(db, account)
+    return _me(db, account, ctx.settings.session_secret)
 
 
 @router.delete("/account", status_code=204)

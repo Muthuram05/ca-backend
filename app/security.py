@@ -6,6 +6,17 @@ import json
 from cryptography.fernet import Fernet, InvalidToken
 
 
+def analytics_id(secret: str, ig_user_id: str) -> str:
+    """A stable, one-way id for product analytics.
+
+    Sending the Instagram id itself would hand the account's identity to whatever
+    analytics service receives it; this cannot be turned back into one. Rotating
+    SESSION_SECRET changes these, so returning people would look new — but that already
+    signs everyone out, so it is not a quiet surprise.
+    """
+    return hashlib.sha256(f"{secret}:{ig_user_id}".encode()).hexdigest()[:32]
+
+
 class TokenCipher:
     """Encrypts Instagram access tokens before they are stored in the database."""
 
