@@ -217,6 +217,7 @@ def delete_account_data(ctx: AppContext, user_id: str) -> bool:
         ).all()
         for account in accounts:
             db.execute(delete(ProcessedComment).where(ProcessedComment.ig_user_id == account.ig_user_id))
+            db.execute(delete(ProcessedMessage).where(ProcessedMessage.ig_user_id == account.ig_user_id))
             db.execute(delete(Activity).where(Activity.ig_user_id == account.ig_user_id))
             db.execute(delete(Rule).where(Rule.ig_user_id == account.ig_user_id))
             db.delete(account)

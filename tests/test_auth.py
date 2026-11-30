@@ -1,7 +1,7 @@
 import logging
 from urllib.parse import parse_qs, urlparse
 
-from app.models import Account
+from app.models import Account, Activity, ProcessedComment, ProcessedMessage, Rule
 from conftest import APP_SCOPED_ID, IG_USER_ID, login, make_rule
 from test_security_config import signed_request
 
@@ -99,8 +99,27 @@ def test_logout(logged_in):
     assert logged_in.get("/api/me").status_code == 401
 
 
+# Every table that stores something for an account. A new one added to the schema but
+# not to delete_account_data would leave the user's data behind after Meta asks us to
+# delete it, so the test below seeds all of them and insists they end up empty.
+ACCOUNT_TABLES = (ProcessedComment, ProcessedMessage, Activity, Rule)
+
+
+def seed_every_table(ctx):
+    with ctx.sessions() as db:
+        db.add_all(
+            [
+                ProcessedComment(comment_id="c1", ig_user_id=IG_USER_ID),
+                ProcessedMessage(message_id="m1", ig_user_id=IG_USER_ID),
+                Activity(ig_user_id=IG_USER_ID, comment_id="c1", comment_text="link", status="sent"),
+            ]
+        )
+        db.commit()
+
+
 def test_data_deletion_callback_removes_everything(logged_in, ctx):
     make_rule(logged_in)
+    seed_every_table(ctx)
     # Facebook Login returns one id for the account, so that is what Meta sends
     req = signed_request("app-secret", {"user_id": IG_USER_ID})
     res = logged_in.post("/auth/instagram/data-deletion", data={"signed_request": req})
@@ -110,6 +129,8 @@ def test_data_deletion_callback_removes_everything(logged_in, ctx):
     assert body["confirmation_code"] in body["url"]
     with ctx.sessions() as db:
         assert db.get(Account, IG_USER_ID) is None
+        for table in ACCOUNT_TABLES:
+            assert db.query(table).count() == 0, f"{table.__tablename__} still holds the user's rows"
     assert logged_in.get("/api/me").status_code == 401
 
 
