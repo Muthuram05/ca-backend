@@ -1,7 +1,7 @@
 import uuid
 from datetime import datetime, timezone
 
-from sqlalchemy import JSON, Boolean, DateTime, ForeignKey, Index, Integer, String, Text
+from sqlalchemy import JSON, Boolean, DateTime, ForeignKey, Index, Integer, String, Text, text
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 
@@ -39,6 +39,10 @@ class Account(Base):
     # connected before this was tracked, which is exactly what makes maintenance notice
     # them: anything not matching InstagramClient.WEBHOOK_FIELDS is subscribed again.
     subscribed_fields: Mapped[str] = mapped_column(String(255), default="", server_default="")
+    # Set when Instagram rejects the stored token. Nothing here can repair that:
+    # re-subscribing sends the same dead token and fails identically, so the dashboard
+    # has to ask the person to log in again rather than offering to retry.
+    token_invalid: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"))
     connected_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
 

@@ -35,7 +35,10 @@ def make_session_factory(engine: Engine) -> sessionmaker[Session]:
 # create_all() only creates missing *tables* - it leaves an existing table untouched.
 # Without this an upgraded deployment would start and then fail on every query.
 ADDED_COLUMNS: dict[str, dict[str, str]] = {
-    "accounts": {"subscribed_fields": "VARCHAR(255) NOT NULL DEFAULT ''"},
+    "accounts": {
+        "subscribed_fields": "VARCHAR(255) NOT NULL DEFAULT ''",
+        "token_invalid": "BOOLEAN NOT NULL DEFAULT false",
+    },
     "rules": {"applies_to": "VARCHAR(16) NOT NULL DEFAULT 'comments'"},
     "activity": {
         "source": "VARCHAR(8) NOT NULL DEFAULT 'comment'",

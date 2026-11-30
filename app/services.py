@@ -7,7 +7,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, sessionmaker
 
 from .config import Settings
-from .instagram import InstagramClient, InstagramError
+from .instagram import InstagramClient, InstagramError, is_auth_error
 from .matcher import find_matching_rule, render_message
 from .models import Account, Activity, ProcessedComment, ProcessedMessage, Rule, as_utc, utcnow
 from .security import TokenCipher
@@ -20,6 +20,15 @@ PROCESSED_MESSAGE_TTL = timedelta(days=2)  # a DM can only be answered inside a 
 DM_REPLIES_PER_SENDER_PER_HOUR = 3
 ACTIVITY_RETENTION = timedelta(days=90)
 REFRESH_WHEN_EXPIRING_WITHIN = timedelta(days=10)
+
+
+def token_is_dead(exc: Exception) -> bool:
+    """Whether this failure means the stored token is beyond saving.
+
+    Either Instagram rejected it, or it no longer decrypts — in both cases every later
+    call fails the same way until the person logs in again.
+    """
+    return isinstance(exc, ValueError) or (isinstance(exc, InstagramError) and is_auth_error(exc))
 
 
 @dataclass
@@ -83,6 +92,7 @@ def handle_comment(ctx: AppContext, ig_user_id: str, comment: dict) -> None:
             log.warning("DM for comment %s failed: %s", comment_id, exc)
             activity.status = "failed"
             activity.error = str(exc)
+            account.token_invalid = token_is_dead(exc)
         db.add(activity)
         db.commit()
 
@@ -156,6 +166,7 @@ def handle_message(ctx: AppContext, ig_user_id: str, event: dict) -> None:
             log.warning("DM reply to %s failed: %s", sender_id, exc)
             activity.status = "failed"
             activity.error = str(exc)
+            account.token_invalid = token_is_dead(exc)
         db.add(activity)
         db.commit()
 
@@ -193,6 +204,7 @@ def connect_account(ctx: AppContext, code: str) -> Account:
         account.webhook_subscribed = webhook_error is None
         account.webhook_error = webhook_error
         account.subscribed_fields = ctx.ig.WEBHOOK_FIELDS if webhook_error is None else ""
+        account.token_invalid = False  # this token is brand new, whatever the old one did
         db.add(account)
         db.commit()
         return account
@@ -205,8 +217,10 @@ def resubscribe_webhooks(ctx: AppContext, ig_user_id: str) -> Account:
             ctx.ig.subscribe_to_webhooks(ctx.cipher.decrypt(account.access_token_encrypted), ig_user_id)
             account.webhook_subscribed, account.webhook_error = True, None
             account.subscribed_fields = ctx.ig.WEBHOOK_FIELDS
+            account.token_invalid = False
         except (InstagramError, ValueError) as exc:
             account.webhook_subscribed, account.webhook_error = False, str(exc)
+            account.token_invalid = token_is_dead(exc)
         db.commit()
         return account
 
@@ -235,6 +249,7 @@ def resubscribe_outdated_accounts(ctx: AppContext) -> int:
             except (InstagramError, ValueError) as exc:
                 # Leave the stored value behind, so the next run tries this account again
                 log.warning("Could not update webhook fields for @%s: %s", account.username, exc)
+                account.token_invalid = token_is_dead(exc)
                 continue
             account.subscribed_fields = fields
             updated += 1
@@ -289,6 +304,7 @@ def refresh_expiring_tokens(ctx: AppContext, now: datetime | None = None) -> int
                 fresh = ctx.ig.refresh_token(ctx.cipher.decrypt(account.access_token_encrypted))
             except (InstagramError, ValueError) as exc:
                 log.warning("Token refresh failed for @%s: %s", account.username, exc)
+                account.token_invalid = token_is_dead(exc)
                 continue
             account.access_token_encrypted = ctx.cipher.encrypt(fresh["access_token"])
             expires_in = int(fresh.get("expires_in") or 0)

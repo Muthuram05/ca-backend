@@ -31,6 +31,18 @@ class InstagramError(Exception):
         self.body = body or {}
 
 
+# Meta reports every token problem the same way — expired, revoked, or issued by a
+# different app — as an OAuthException with code 190. Worth telling apart from a
+# network blip or a rate limit, because only a fresh login fixes it.
+AUTH_ERROR_CODE = 190
+
+
+def is_auth_error(exc: InstagramError) -> bool:
+    error = exc.body.get("error") if isinstance(exc.body, dict) else None
+    code = error.get("code") if isinstance(error, dict) else None
+    return code == AUTH_ERROR_CODE or exc.status == 401
+
+
 class InstagramClient:
     def __init__(self, settings: Settings, http: httpx.Client | None = None):
         self.settings = settings

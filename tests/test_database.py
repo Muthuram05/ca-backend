@@ -26,6 +26,15 @@ def older_accounts_table(tmp_path, rows=()):
     return engine
 
 
+def test_older_accounts_are_not_assumed_broken(tmp_path):
+    """token_invalid has to default to false, or every existing account would wake up
+    showing a "log in again" banner it does not need."""
+    engine = older_accounts_table(tmp_path, rows=["creator"])
+    add_missing_columns(engine)
+    with engine.connect() as conn:
+        assert conn.execute(text("SELECT token_invalid FROM accounts")).scalar() in (0, False)
+
+
 def test_accounts_connected_before_the_column_count_as_out_of_date(tmp_path):
     """Blank is what makes maintenance re-subscribe them: it cannot match any field list,
     so an account connected before this existed is picked up on the next run."""

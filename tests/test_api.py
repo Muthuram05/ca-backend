@@ -1,6 +1,6 @@
 import pytest
 
-from app.instagram import InstagramClient
+from app.instagram import InstagramClient, InstagramError
 from app.main import run_maintenance
 from app.models import Account, Activity, Rule
 from app.services import resubscribe_outdated_accounts
@@ -132,6 +132,56 @@ def test_resubscribe(client, ig_mock):
     me = client.post("/api/account/resubscribe").json()
     assert me["webhook_subscribed"] is True
     assert me["webhook_error"] is None
+
+
+class RejectingInstagram:
+    """Stands in for Instagram when a call fails, with the error code Meta would send."""
+
+    WEBHOOK_FIELDS = InstagramClient.WEBHOOK_FIELDS
+
+    def __init__(self, code: int, message: str = "Invalid OAuth access token"):
+        self.code = code
+        self.message = message
+
+    def subscribe_to_webhooks(self, token: str, ig_user_id: str) -> dict:
+        raise InstagramError(self.message, 400, {"error": {"message": self.message, "code": self.code}})
+
+
+def stale_account(ctx):
+    with ctx.sessions() as db:
+        db.get(Account, IG_USER_ID).subscribed_fields = "comments"
+        db.commit()
+
+
+def test_a_token_instagram_rejects_is_recorded(logged_in, ctx):
+    """Nothing here can repair it, so the dashboard has to tell the person to log in."""
+    stale_account(ctx)
+    ctx.ig = RejectingInstagram(code=190)
+
+    resubscribe_outdated_accounts(ctx)
+
+    assert logged_in.get("/api/me").json()["token_invalid"] is True
+
+
+def test_a_passing_failure_does_not_blame_the_token(logged_in, ctx):
+    """A rate limit or an outage should be retried quietly, not shown as a broken account."""
+    stale_account(ctx)
+    ctx.ig = RejectingInstagram(code=4, message="Application request limit reached")
+
+    resubscribe_outdated_accounts(ctx)
+
+    assert logged_in.get("/api/me").json()["token_invalid"] is False
+
+
+def test_logging_in_again_clears_it(client, ig_mock, ctx):
+    login(client, ig_mock)
+    with ctx.sessions() as db:
+        db.get(Account, IG_USER_ID).token_invalid = True
+        db.commit()
+
+    login(client, ig_mock)  # the person follows the Reconnect prompt
+
+    assert client.get("/api/me").json()["token_invalid"] is False
 
 
 def test_maintenance_updates_accounts_left_on_an_older_field_list(logged_in, ctx):

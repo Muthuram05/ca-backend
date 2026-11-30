@@ -123,6 +123,7 @@ def _me(db: Session, account: Account) -> dict:
         "token_expires_at": as_utc(account.token_expires_at),
         "webhook_subscribed": account.webhook_subscribed,
         "webhook_error": account.webhook_error,
+        "token_invalid": account.token_invalid,
         "stats": account_stats(db, account.ig_user_id),
     }
 
