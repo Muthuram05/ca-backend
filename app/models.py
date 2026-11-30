@@ -35,6 +35,10 @@ class Account(Base):
     token_expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     webhook_subscribed: Mapped[bool] = mapped_column(Boolean, default=False)
     webhook_error: Mapped[str | None] = mapped_column(Text)
+    # The webhook fields this account was last subscribed to. Blank for accounts that
+    # connected before this was tracked, which is exactly what makes maintenance notice
+    # them: anything not matching InstagramClient.WEBHOOK_FIELDS is subscribed again.
+    subscribed_fields: Mapped[str] = mapped_column(String(255), default="", server_default="")
     connected_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
 

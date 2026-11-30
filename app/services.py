@@ -192,6 +192,7 @@ def connect_account(ctx: AppContext, code: str) -> Account:
         account.token_expires_at = utcnow() + timedelta(seconds=expires_in or 100 * 365 * 24 * 3600)
         account.webhook_subscribed = webhook_error is None
         account.webhook_error = webhook_error
+        account.subscribed_fields = ctx.ig.WEBHOOK_FIELDS if webhook_error is None else ""
         db.add(account)
         db.commit()
         return account
@@ -203,10 +204,42 @@ def resubscribe_webhooks(ctx: AppContext, ig_user_id: str) -> Account:
         try:
             ctx.ig.subscribe_to_webhooks(ctx.cipher.decrypt(account.access_token_encrypted), ig_user_id)
             account.webhook_subscribed, account.webhook_error = True, None
+            account.subscribed_fields = ctx.ig.WEBHOOK_FIELDS
         except (InstagramError, ValueError) as exc:
             account.webhook_subscribed, account.webhook_error = False, str(exc)
         db.commit()
         return account
+
+
+def resubscribe_outdated_accounts(ctx: AppContext) -> int:
+    """Subscribe accounts whose webhook fields are behind the current list.
+
+    Subscribing only happens at login, so adding a field reaches the accounts that log in
+    afterwards and nobody else. The stragglers look healthy on the dashboard — they are
+    subscribed, just to the old list — and have no control that would fix it, so this
+    closes the gap for them without anyone having to do anything.
+    """
+    fields = ctx.ig.WEBHOOK_FIELDS
+    updated = 0
+    with ctx.sessions() as db:
+        stale = db.scalars(
+            select(Account).where(
+                or_(Account.subscribed_fields.is_(None), Account.subscribed_fields != fields)
+            )
+        ).all()
+        for account in stale:
+            try:
+                ctx.ig.subscribe_to_webhooks(
+                    ctx.cipher.decrypt(account.access_token_encrypted), account.ig_user_id
+                )
+            except (InstagramError, ValueError) as exc:
+                # Leave the stored value behind, so the next run tries this account again
+                log.warning("Could not update webhook fields for @%s: %s", account.username, exc)
+                continue
+            account.subscribed_fields = fields
+            updated += 1
+        db.commit()
+    return updated
 
 
 def delete_account_data(ctx: AppContext, user_id: str) -> bool:

@@ -1,6 +1,9 @@
 import pytest
 
+from app.instagram import InstagramClient
+from app.main import run_maintenance
 from app.models import Account, Activity, Rule
+from app.services import resubscribe_outdated_accounts
 from conftest import GRAPH, IG_USER_ID, login, make_rule
 
 
@@ -129,6 +132,46 @@ def test_resubscribe(client, ig_mock):
     me = client.post("/api/account/resubscribe").json()
     assert me["webhook_subscribed"] is True
     assert me["webhook_error"] is None
+
+
+def test_maintenance_updates_accounts_left_on_an_older_field_list(logged_in, ctx):
+    """The gap this closes: subscribing happens at login, so adding a webhook field
+    reaches nobody who is already connected. They look subscribed, and are — to the
+    old list."""
+    with ctx.sessions() as db:
+        db.get(Account, IG_USER_ID).subscribed_fields = "comments"
+        db.commit()
+
+    assert resubscribe_outdated_accounts(ctx) == 1
+
+    with ctx.sessions() as db:
+        assert db.get(Account, IG_USER_ID).subscribed_fields == InstagramClient.WEBHOOK_FIELDS
+
+
+def test_the_maintenance_run_actually_calls_it(logged_in, ctx):
+    """Wiring guard: the backfill is only useful if the periodic run performs it, and
+    that run also happens once at boot, so a deploy is what heals everyone."""
+    with ctx.sessions() as db:
+        db.get(Account, IG_USER_ID).subscribed_fields = "comments"
+        db.commit()
+
+    run_maintenance(ctx)
+
+    with ctx.sessions() as db:
+        assert db.get(Account, IG_USER_ID).subscribed_fields == InstagramClient.WEBHOOK_FIELDS
+
+
+def test_maintenance_leaves_accounts_that_are_current(logged_in, ctx):
+    """It runs every six hours, so it must not call Instagram for nothing."""
+    assert resubscribe_outdated_accounts(ctx) == 0
+
+
+def test_an_account_that_fails_is_tried_again_next_run(client, ig_mock, ctx):
+    login(client, ig_mock, subscribe_ok=False)
+    assert resubscribe_outdated_accounts(ctx) == 0
+    with ctx.sessions() as db:
+        # Still recorded as out of date, which is what brings it back next time
+        assert db.get(Account, IG_USER_ID).subscribed_fields == ""
 
 
 def test_delete_account(logged_in, ctx):

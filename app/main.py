@@ -14,7 +14,12 @@ from .database import create_tables, make_engine, make_session_factory
 from .instagram import InstagramClient
 from .routes import api, auth, webhook
 from .security import TokenCipher
-from .services import AppContext, cleanup_old_rows, refresh_expiring_tokens
+from .services import (
+    AppContext,
+    cleanup_old_rows,
+    refresh_expiring_tokens,
+    resubscribe_outdated_accounts,
+)
 
 log = logging.getLogger("reeldm")
 MAINTENANCE_INTERVAL_SECONDS = 6 * 60 * 60
@@ -23,9 +28,12 @@ MAINTENANCE_INTERVAL_SECONDS = 6 * 60 * 60
 def run_maintenance(ctx: AppContext) -> None:
     try:
         refreshed = refresh_expiring_tokens(ctx)
+        resubscribed = resubscribe_outdated_accounts(ctx)
         cleanup_old_rows(ctx)
         if refreshed:
             log.info("Refreshed %d Instagram token(s)", refreshed)
+        if resubscribed:
+            log.info("Updated webhook fields for %d account(s)", resubscribed)
     except Exception:  # never let maintenance take the server down
         log.exception("Maintenance run failed")
 

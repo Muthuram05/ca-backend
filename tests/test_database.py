@@ -16,6 +16,25 @@ def older_rules_table(tmp_path, rows=()):
     return engine
 
 
+def older_accounts_table(tmp_path, rows=()):
+    """The accounts table as it looked before we recorded the subscribed fields."""
+    engine = create_engine(f"sqlite:///{tmp_path}/accounts.db")
+    with engine.begin() as conn:
+        conn.execute(text("CREATE TABLE accounts (ig_user_id VARCHAR(64) PRIMARY KEY, username VARCHAR(64))"))
+        for name in rows:
+            conn.execute(text("INSERT INTO accounts VALUES (:id, :name)"), {"id": name, "name": name})
+    return engine
+
+
+def test_accounts_connected_before_the_column_count_as_out_of_date(tmp_path):
+    """Blank is what makes maintenance re-subscribe them: it cannot match any field list,
+    so an account connected before this existed is picked up on the next run."""
+    engine = older_accounts_table(tmp_path, rows=["creator"])
+    assert "accounts.subscribed_fields" in add_missing_columns(engine)
+    with engine.connect() as conn:
+        assert conn.execute(text("SELECT subscribed_fields FROM accounts")).scalar() == ""
+
+
 def test_a_missing_column_is_added(tmp_path):
     engine = older_rules_table(tmp_path)
     assert "rules.applies_to" in add_missing_columns(engine)

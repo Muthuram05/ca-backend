@@ -8,6 +8,8 @@ FAKE_IG_USER_ID = "17841499999999999"
 
 
 class FakeInstagram:
+    WEBHOOK_FIELDS = "comments,messages"
+
     def __init__(self, base_url: str):
         self.base_url = base_url
         self.sent_dms: list[dict] = []
