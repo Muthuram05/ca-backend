@@ -5,7 +5,7 @@ from fastapi.responses import PlainTextResponse, Response
 
 from ..deps import get_ctx
 from ..security import verify_webhook_signature
-from ..services import AppContext, handle_comment
+from ..services import AppContext, handle_comment, handle_message
 
 router = APIRouter(prefix="/webhook")
 
@@ -35,8 +35,13 @@ async def receive(request: Request, background: BackgroundTasks, ctx: AppContext
 
     if payload.get("object") == "instagram":
         for entry in payload.get("entry") or []:
+            ig_user_id = str(entry.get("id"))
             for change in entry.get("changes") or []:
                 if change.get("field") == "comments" and isinstance(change.get("value"), dict):
                     # Runs after the response is sent; Meta retries if we answer slowly
-                    background.add_task(handle_comment, ctx, str(entry.get("id")), change["value"])
+                    background.add_task(handle_comment, ctx, ig_user_id, change["value"])
+            # DM events arrive in their own list rather than under "changes"
+            for event in entry.get("messaging") or []:
+                if isinstance(event, dict):
+                    background.add_task(handle_message, ctx, ig_user_id, event)
     return Response(status_code=200)

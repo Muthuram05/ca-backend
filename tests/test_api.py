@@ -146,3 +146,38 @@ def test_healthz(client):
 
 def test_unknown_api_path_is_404(client):
     assert client.get("/api/nope").status_code == 404
+
+
+def test_a_dm_rule_cannot_be_pinned_to_a_reel(logged_in):
+    """A DM arrives in the inbox, so the rule could never fire if it were."""
+    for applies_to in ("dms", "both"):
+        res = logged_in.post(
+            "/api/rules",
+            json={"keywords": "price", "dm_message": "499", "applies_to": applies_to, "media_id": "reel1"},
+        )
+        assert res.status_code == 422
+        assert "limited to one reel" in res.text
+
+
+def test_a_dm_rule_cannot_have_a_public_reply(logged_in):
+    res = logged_in.post(
+        "/api/rules",
+        json={"keywords": "price", "dm_message": "499", "applies_to": "dms", "public_reply": "Check DMs"},
+    )
+    assert res.status_code == 422
+    assert "no comment to reply to publicly" in res.text
+
+
+def test_rules_default_to_comments_only(logged_in):
+    rule = make_rule(logged_in)
+    assert rule["applies_to"] == "comments"
+
+
+def test_the_dry_run_can_be_asked_about_dms(logged_in):
+    make_rule(logged_in, keywords="price", applies_to="dms", dm_message="It's 499")
+
+    as_dm = logged_in.post("/api/rules/test", json={"text": "price?", "source": "dm"}).json()
+    assert (as_dm["matched"], as_dm["dm"]) == (True, "It's 499")
+
+    as_comment = logged_in.post("/api/rules/test", json={"text": "price?"}).json()
+    assert as_comment["matched"] is False

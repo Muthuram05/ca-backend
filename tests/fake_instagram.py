@@ -11,6 +11,7 @@ class FakeInstagram:
     def __init__(self, base_url: str):
         self.base_url = base_url
         self.sent_dms: list[dict] = []
+        self.sent_messages: list[dict] = []
         self.public_replies: list[dict] = []
         self.media = [
             {
@@ -55,3 +56,10 @@ class FakeInstagram:
     def reply_to_comment(self, token: str, comment_id: str, text: str) -> dict:
         self.public_replies.append({"comment_id": comment_id, "text": text})
         return {"id": f"r-{comment_id}"}
+
+    def send_direct_message(self, token: str, ig_user_id: str, recipient_id: str, text: str) -> dict:
+        self.sent_messages.append({"recipient_id": recipient_id, "text": text})
+        return {"message_id": f"m-{recipient_id}"}
+
+    def get_sender_username(self, token: str, sender_id: str) -> str | None:
+        return "demo.follower"

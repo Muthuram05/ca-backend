@@ -9,6 +9,7 @@ class RuleLike(Protocol):
     enabled: bool
     media_id: str | None
     match_type: str
+    applies_to: str
     keywords: list[str]
     created_at: object
 
@@ -46,12 +47,31 @@ def rule_matches_text(rule: RuleLike, comment_text: str | None) -> bool:
     return any(f" {kw} " in padded for kw in rule.keywords)
 
 
-def find_matching_rule(rules: Iterable[RuleLike], media_id: str | None, text: str | None):
-    """Rules pinned to this reel beat "all reels" rules; ties go to the oldest rule."""
+def rule_applies_to(rule: RuleLike, source: str) -> bool:
+    """Comments and DMs are separate inboxes, so a rule has to opt in to each.
+
+    Rules created before DM automation existed carry no setting; they stay on comments,
+    which is the only thing they were ever written for.
+    """
+    applies = getattr(rule, "applies_to", None) or "comments"
+    return applies == "both" or applies == ("dms" if source == "dm" else "comments")
+
+
+def find_matching_rule(
+    rules: Iterable[RuleLike], media_id: str | None, text: str | None, source: str = "comment"
+):
+    """Rules pinned to this reel beat "all reels" rules; ties go to the oldest rule.
+
+    A DM has no media, so passing media_id=None for it leaves only the unpinned rules,
+    which is right: "reply to comments on this reel" cannot mean anything in an inbox.
+    """
     candidates = [
         r
         for r in rules
-        if r.enabled and (r.media_id is None or r.media_id == media_id) and rule_matches_text(r, text)
+        if r.enabled
+        and rule_applies_to(r, source)
+        and (r.media_id is None or r.media_id == media_id)
+        and rule_matches_text(r, text)
     ]
     candidates.sort(key=lambda r: (r.media_id is None, str(r.created_at)))
     return candidates[0] if candidates else None
@@ -68,8 +88,14 @@ class MatchPreview:
     public_reply: str | None
 
 
-def preview(rules: Iterable[RuleLike], media_id: str | None, text: str, username: str | None) -> MatchPreview:
-    rule = find_matching_rule(rules, media_id, text)
+def preview(
+    rules: Iterable[RuleLike],
+    media_id: str | None,
+    text: str,
+    username: str | None,
+    source: str = "comment",
+) -> MatchPreview:
+    rule = find_matching_rule(rules, media_id, text, source)
     if rule is None:
         return MatchPreview(None, None, None)
     reply = render_message(rule.public_reply, username) if getattr(rule, "public_reply", None) else None

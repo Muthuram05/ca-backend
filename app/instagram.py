@@ -192,12 +192,16 @@ class InstagramClient:
             "Could not find an Instagram account for this login. Probes: " + " | ".join(probes)
         )
 
+    # Both fields are covered by permissions this app already holds: comments by
+    # instagram_manage_comments, messages by instagram_manage_messages.
+    WEBHOOK_FIELDS = "comments,messages"
+
     def subscribe_to_webhooks(self, token: str, ig_user_id: str) -> dict:
-        """Ask Instagram to send this account's comment events to our webhook."""
+        """Ask Instagram to send this account's comment and DM events to our webhook."""
         return self._request(
             "POST",
             f"{self.graph}/{ig_user_id}/subscribed_apps",
-            params={"subscribed_fields": "comments", "access_token": token},
+            params={"subscribed_fields": self.WEBHOOK_FIELDS, "access_token": token},
         )
 
     def list_media(self, token: str, ig_user_id: str, limit: int = 30) -> list[dict]:
@@ -222,6 +226,33 @@ class InstagramClient:
             headers={"Authorization": f"Bearer {token}"},
             json={"recipient": {"comment_id": comment_id}, "message": {"text": text}},
         )
+
+    def send_direct_message(self, token: str, ig_user_id: str, recipient_id: str, text: str) -> dict:
+        """Reply in the DM thread to someone who messaged us.
+
+        Standard messaging is allowed for 24 hours after their last message, which always
+        holds here: we answer the message that triggered us.
+        """
+        return self._request(
+            "POST",
+            f"{self.graph}/{ig_user_id}/messages",
+            headers={"Authorization": f"Bearer {token}"},
+            json={"recipient": {"id": recipient_id}, "message": {"text": text}},
+        )
+
+    def get_sender_username(self, token: str, sender_id: str) -> str | None:
+        """Look up who sent a DM, so {username} can be filled in.
+
+        A messages webhook carries only the sender's ID. This is best effort: a missing
+        name is not worth failing a reply over, so errors come back as None.
+        """
+        try:
+            body = self._request(
+                "GET", f"{self.graph}/{sender_id}", params={"fields": "username", "access_token": token}
+            )
+        except InstagramError:
+            return None
+        return body.get("username") or None
 
     def reply_to_comment(self, token: str, comment_id: str, text: str) -> dict:
         """Public reply under the comment, e.g. "Check your DMs!"."""

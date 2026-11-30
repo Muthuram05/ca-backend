@@ -1,21 +1,27 @@
 # ca-backend: StillTyping API
 
 Python (FastAPI) backend for **StillTyping**: when someone comments a keyword (like `link`)
-on an Instagram reel, they automatically get a DM.
+on an Instagram reel, or sends that keyword as a DM, they automatically get a reply.
 The React dashboard lives in [ca-frontend](https://github.com/admin-stilltyping/ca-frontend).
 
 What this service does:
 
 - **Instagram login** (OAuth). Long-lived tokens are encrypted in the database and refreshed automatically.
-- **Automations API**: create, update, pause and delete automations, plus a dry-run "test a comment" endpoint.
-- **Webhook** `/webhook`: verifies Meta's signature, then sends a DM to each matching comment **exactly
-  once** using Instagram's Private Replies API, with an optional public reply.
+- **Automations API**: create, update, pause and delete automations, plus a dry-run "what would this send"
+  endpoint. Each automation listens on comments, on DMs, or on both.
+- **Webhook** `/webhook`: verifies Meta's signature, then answers each matching comment **exactly once**
+  using Instagram's Private Replies API (with an optional public reply), and each matching DM exactly once
+  in the thread it arrived in. Our own outgoing DMs come back as echoes and are dropped, or the automation
+  would answer itself in a loop.
 - **Meta App Review callbacks**: data deletion and deauthorize.
 - **Maintenance**: token refresh and cleanup of old rows (keeps the free database small).
 
 ```
 Follower comments "link pls"  →  Instagram  →  POST /webhook (signed)
    → match automation → claim comment in DB (DM once) → POST /{ig-user-id}/messages → activity log
+
+Follower DMs "how much?"       →  Instagram  →  POST /webhook (signed)
+   → drop echoes → match a DM automation → claim message in DB → reply in the thread → activity log
 ```
 
 ## Stack
@@ -94,7 +100,7 @@ working and `IG_USER_ID` can go.
 | Setting | Value |
 | --- | --- |
 | OAuth redirect URI | `https://FRONTEND_URL/auth/instagram/callback` |
-| Webhook callback URL | `https://BACKEND_URL/webhook` (subscribe to the **comments** field) |
+| Webhook callback URL | `https://BACKEND_URL/webhook` (subscribe to the **comments** and **messages** fields) |
 | Webhook verify token | `WEBHOOK_VERIFY_TOKEN` |
 | Privacy policy URL | `https://FRONTEND_URL/privacy` |
 | Data deletion callback | `https://FRONTEND_URL/auth/instagram/data-deletion` |
@@ -116,8 +122,9 @@ pytest                                                                          
 TEST_DATABASE_URL=postgresql://postgres:postgres@localhost:5432/reeldm_test pytest     # real Postgres
 ```
 
-64 tests cover login, the API, webhook-to-DM, de-duplication, matching (including Tamil and Hindi keywords),
-encryption, signatures, maintenance jobs and static serving. CI runs both databases on every push.
+86 tests cover login, the API, webhook-to-DM for both comments and DMs, de-duplication, echo loops,
+per-sender rate limiting, matching (including Tamil and Hindi keywords), encryption, signatures, the
+column upgrade, maintenance jobs and static serving. CI runs both databases on every push.
 `tests/e2e_server.py` runs the app with a fake Instagram for ca-frontend's Playwright tests.
 
 ## Layout
@@ -126,10 +133,10 @@ encryption, signatures, maintenance jobs and static serving. CI runs both databa
 app/
   main.py        app factory, /healthz, optional static frontend
   config.py      settings from env
-  models.py      accounts, rules, processed_comments, activity
+  models.py      accounts, rules, processed_comments, processed_messages, activity
   instagram.py   Instagram Graph API client
-  services.py    comment → DM, login, token refresh, cleanup
-  matcher.py     keyword matching
+  services.py    comment → DM, DM → DM, login, token refresh, cleanup
+  matcher.py     keyword matching (pure; shared by comments and DMs)
   security.py    token encryption, webhook signatures, signed_request
   routes/        auth.py, api.py, webhook.py
 tests/           pytest suite, fake Instagram, E2E server

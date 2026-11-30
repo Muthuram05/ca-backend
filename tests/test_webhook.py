@@ -193,3 +193,118 @@ def test_cleanup_old_rows(logged_in, ctx):
         assert [p.comment_id for p in db.query(ProcessedComment)] == ["new"]
         assert [a.comment_id for a in db.query(Activity)] == ["new"]
         assert db.query(Rule).count() == 0
+
+
+# ---------- DM automation ----------
+
+
+def dm_payload(mid="m1", text="price?", sender="999", account=IG_USER_ID, echo=False):
+    message = {"mid": mid, "text": text}
+    if echo:
+        message["is_echo"] = True
+    return {
+        "object": "instagram",
+        "entry": [
+            {
+                "id": account,
+                "time": 1,
+                # DM events arrive here, not under "changes"
+                "messaging": [
+                    {"sender": {"id": sender}, "recipient": {"id": account}, "timestamp": 1, "message": message}
+                ],
+            }
+        ],
+    }
+
+
+@pytest.fixture
+def sender_route(ig_mock):
+    """The messages webhook carries only an ID, so {username} costs a lookup."""
+    return ig_mock.get(f"{GRAPH}/999").respond(json={"username": "fan"})
+
+
+def test_matching_dm_gets_a_reply(logged_in, ctx, dm_route, sender_route):
+    rule = make_rule(logged_in, keywords="price", applies_to="dms", dm_message="Hi {username}, it's 499")
+
+    assert post_event(logged_in, dm_payload()).status_code == 200
+
+    assert json.loads(dm_route.calls.last.request.content) == {
+        "recipient": {"id": "999"},
+        "message": {"text": "Hi @fan, it's 499"},
+    }
+    [entry] = activity(ctx)
+    assert (entry.status, entry.source, entry.sender_id, entry.message_id) == ("sent", "dm", "999", "m1")
+    assert (entry.username, entry.comment_text, entry.rule_id) == ("fan", "price?", rule["id"])
+    assert logged_in.get("/api/rules").json()[0]["sent_count"] == 1
+
+
+def test_our_own_dm_echo_is_ignored(logged_in, ctx, dm_route, sender_route):
+    """Meta echoes what we send. Replying to it would loop forever."""
+    make_rule(logged_in, keywords="price", applies_to="dms")
+
+    assert post_event(logged_in, dm_payload(echo=True)).status_code == 200
+
+    assert dm_route.call_count == 0
+    assert activity(ctx) == []
+
+
+def test_dm_from_the_account_itself_is_ignored(logged_in, dm_route, sender_route):
+    make_rule(logged_in, keywords="price", applies_to="dms")
+    assert post_event(logged_in, dm_payload(sender=IG_USER_ID)).status_code == 200
+    assert dm_route.call_count == 0
+
+
+def test_duplicate_dm_delivery_replies_once(logged_in, dm_route, sender_route):
+    make_rule(logged_in, keywords="price", applies_to="dms")
+    post_event(logged_in, dm_payload())
+    post_event(logged_in, dm_payload())
+    assert dm_route.call_count == 1
+
+
+def test_a_comment_rule_does_not_answer_dms(logged_in, dm_route, sender_route):
+    """The default is comments only, so rules written before DMs existed stay put."""
+    make_rule(logged_in, keywords="price")
+    assert post_event(logged_in, dm_payload()).status_code == 200
+    assert dm_route.call_count == 0
+
+
+def test_a_both_rule_answers_comments_and_dms(logged_in, dm_route, sender_route):
+    make_rule(logged_in, keywords="link", applies_to="both")
+    post_event(logged_in, payload())
+    post_event(logged_in, dm_payload(text="LINK!"))
+    assert dm_route.call_count == 2
+
+
+def test_a_dm_without_text_is_ignored(logged_in, dm_route, sender_route):
+    """Stickers, photos and story replies have nothing to match on."""
+    make_rule(logged_in, applies_to="dms", match_type="any", keywords="")
+    assert post_event(logged_in, dm_payload(text="")).status_code == 200
+    assert dm_route.call_count == 0
+
+
+def test_one_sender_is_capped_per_hour(logged_in, dm_route, sender_route):
+    make_rule(logged_in, keywords="price", applies_to="dms")
+    for i in range(5):
+        post_event(logged_in, dm_payload(mid=f"m{i}"))
+    assert dm_route.call_count == 3
+
+
+def test_a_failed_dm_reply_is_recorded(logged_in, ig_mock, ctx, sender_route):
+    ig_mock.post(f"{GRAPH}/{IG_USER_ID}/messages").respond(400, json={"error": {"message": "Outside window"}})
+    make_rule(logged_in, keywords="price", applies_to="dms")
+
+    assert post_event(logged_in, dm_payload()).status_code == 200
+
+    [entry] = activity(ctx)
+    assert entry.status == "failed"
+    assert "Outside window" in entry.error
+
+
+def test_a_reply_still_goes_out_when_the_username_lookup_fails(logged_in, ig_mock, dm_route):
+    """A missing name is not worth dropping the reply over."""
+    ig_mock.get(f"{GRAPH}/999").respond(400, json={"error": {"message": "Unsupported get request"}})
+    make_rule(logged_in, keywords="price", applies_to="dms", dm_message="Hi {username}")
+
+    assert post_event(logged_in, dm_payload()).status_code == 200
+
+    assert json.loads(dm_route.calls.last.request.content)["message"] == {"text": "Hi there"}

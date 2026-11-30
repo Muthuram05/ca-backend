@@ -24,6 +24,7 @@ class RuleIn(BaseModel):
     media_label: str | None = Field(None, max_length=160)
     media_thumbnail_url: str | None = Field(None, max_length=2000)
     match_type: Literal["contains", "exact", "any"] = "contains"
+    applies_to: Literal["comments", "dms", "both"] = "comments"
     keywords: list[str] | str = []
     dm_message: str = Field(..., max_length=1000)
     public_reply: str | None = Field(None, max_length=300)
@@ -46,6 +47,12 @@ class RuleIn(BaseModel):
         if not self.dm_message:
             raise ValueError("The DM message can't be empty")
         self.media_id = self.media_id or None
+        # A DM arrives in the inbox, not under a reel, so a rule that answers DMs and is
+        # also pinned to one reel could never fire on them. Say so instead of half-working.
+        if self.applies_to != "comments" and self.media_id:
+            raise ValueError("A rule that answers DMs can't be limited to one reel")
+        if self.applies_to == "dms" and self.public_reply:
+            raise ValueError("There is no comment to reply to publicly on a DM rule")
         self.public_reply = self.public_reply or None
         self.name = self.name or (", ".join(self.keywords) if self.keywords else "Any comment")[:80]
         return self
@@ -58,6 +65,7 @@ class RuleOut(BaseModel):
     media_label: str | None
     media_thumbnail_url: str | None
     match_type: str
+    applies_to: str
     keywords: list[str]
     dm_message: str
     public_reply: str | None
@@ -76,6 +84,13 @@ class TestCommentIn(BaseModel):
     text: str = Field(..., max_length=2200)
     media_id: str | None = None
     username: str | None = Field("your_follower", max_length=64)
+    source: Literal["comment", "dm"] = "comment"
+
+    @model_validator(mode="after")
+    def _no_media_on_dms(self):
+        if self.source == "dm":
+            self.media_id = None
+        return self
 
 
 class ActivityOut(BaseModel):
@@ -83,6 +98,9 @@ class ActivityOut(BaseModel):
     rule_id: str | None
     rule_name: str | None
     comment_id: str
+    message_id: str | None
+    sender_id: str | None
+    source: str
     media_id: str | None
     username: str | None
     comment_text: str | None
@@ -197,8 +215,10 @@ def delete_rule(rule_id: str, db: Session = Depends(get_db), account: Account = 
 
 @router.post("/rules/test")
 def test_comment(body: TestCommentIn, db: Session = Depends(get_db), account: Account = Depends(current_account)):
-    """Dry run: which automation would answer this comment, and with what DM. Sends nothing."""
-    result = preview(_rules(db, account.ig_user_id), body.media_id, body.text, body.username)
+    """Dry run: which automation would answer this, and with what DM. Sends nothing."""
+    result = preview(
+        _rules(db, account.ig_user_id), body.media_id, body.text, body.username, body.source
+    )
     return {
         "matched": result.rule is not None,
         "rule": RuleOut.model_validate(result.rule) if result.rule else None,

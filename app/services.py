@@ -9,12 +9,15 @@ from sqlalchemy.orm import Session, sessionmaker
 from .config import Settings
 from .instagram import InstagramClient, InstagramError
 from .matcher import find_matching_rule, render_message
-from .models import Account, Activity, ProcessedComment, Rule, as_utc, utcnow
+from .models import Account, Activity, ProcessedComment, ProcessedMessage, Rule, as_utc, utcnow
 from .security import TokenCipher
 
 log = logging.getLogger("reeldm")
 
 PROCESSED_COMMENT_TTL = timedelta(days=8)  # private replies are only allowed for 7 days
+PROCESSED_MESSAGE_TTL = timedelta(days=2)  # a DM can only be answered inside a 24-hour window
+# One person asking three things in a row shouldn't get three automatic DMs.
+DM_REPLIES_PER_SENDER_PER_HOUR = 3
 ACTIVITY_RETENTION = timedelta(days=90)
 REFRESH_WHEN_EXPIRING_WITHIN = timedelta(days=10)
 
@@ -78,6 +81,79 @@ def handle_comment(ctx: AppContext, ig_user_id: str, comment: dict) -> None:
                     activity.error = f"DM sent, but the public reply failed: {exc}"
         except (InstagramError, ValueError) as exc:
             log.warning("DM for comment %s failed: %s", comment_id, exc)
+            activity.status = "failed"
+            activity.error = str(exc)
+        db.add(activity)
+        db.commit()
+
+
+def handle_message(ctx: AppContext, ig_user_id: str, event: dict) -> None:
+    """Called for every "messages" webhook event. Replies if a DM rule matches."""
+    message = event.get("message") or {}
+    message_id = str(message.get("mid") or "")
+    sender_id = str((event.get("sender") or {}).get("id") or "")
+    text = message.get("text") or ""
+
+    # Meta echoes our own outgoing DMs back to this webhook. Answering one would have the
+    # automation reply to itself, match again, and loop until the rate limit stops it, so
+    # echoes are dropped before any other work happens.
+    if message.get("is_echo") or sender_id == ig_user_id:
+        return
+    if not message_id or not sender_id:
+        return  # read receipts, delivery reports and reactions carry no message
+    if not text:
+        return  # stickers, photos and story replies have no text to match a keyword on
+
+    with ctx.sessions() as db:
+        account = db.get(Account, ig_user_id)
+        if account is None:
+            return
+        rules = db.scalars(select(Rule).where(Rule.ig_user_id == ig_user_id)).all()
+        rule = find_matching_rule(rules, None, text, source="dm")
+        if rule is None:
+            return
+
+        recent = db.scalar(
+            select(func.count())
+            .select_from(Activity)
+            .where(
+                Activity.ig_user_id == ig_user_id,
+                Activity.sender_id == sender_id,
+                Activity.created_at >= utcnow() - timedelta(hours=1),
+            )
+        )
+        if (recent or 0) >= DM_REPLIES_PER_SENDER_PER_HOUR:
+            log.info("Not replying to %s again: hourly limit reached", sender_id)
+            return
+
+        # Meta can deliver the same event more than once; the primary key makes sure we reply once
+        try:
+            db.add(ProcessedMessage(message_id=message_id, ig_user_id=ig_user_id))
+            db.commit()
+        except IntegrityError:
+            db.rollback()
+            return
+
+        activity = Activity(
+            ig_user_id=ig_user_id,
+            rule_id=rule.id,
+            rule_name=rule.name,
+            source="dm",
+            comment_id="",  # there is no comment; the message id is kept separately
+            message_id=message_id,
+            sender_id=sender_id,
+            comment_text=text[:2000],
+        )
+        try:
+            token = ctx.cipher.decrypt(account.access_token_encrypted)
+            # The webhook only carries the sender's ID, so {username} needs a lookup
+            username = ctx.ig.get_sender_username(token, sender_id)
+            activity.username = username
+            ctx.ig.send_direct_message(token, ig_user_id, sender_id, render_message(rule.dm_message, username))
+            activity.status = "sent"
+            db.execute(update(Rule).where(Rule.id == rule.id).values(sent_count=Rule.sent_count + 1))
+        except (InstagramError, ValueError) as exc:
+            log.warning("DM reply to %s failed: %s", sender_id, exc)
             activity.status = "failed"
             activity.error = str(exc)
         db.add(activity)
@@ -194,5 +270,6 @@ def cleanup_old_rows(ctx: AppContext, now: datetime | None = None) -> None:
     now = now or datetime.now(timezone.utc)
     with ctx.sessions() as db:
         db.execute(delete(ProcessedComment).where(ProcessedComment.created_at < now - PROCESSED_COMMENT_TTL))
+        db.execute(delete(ProcessedMessage).where(ProcessedMessage.created_at < now - PROCESSED_MESSAGE_TTL))
         db.execute(delete(Activity).where(Activity.created_at < now - ACTIVITY_RETENTION))
         db.commit()

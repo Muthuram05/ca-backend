@@ -52,6 +52,9 @@ class Rule(Base):
     media_label: Mapped[str | None] = mapped_column(String(160))
     media_thumbnail_url: Mapped[str | None] = mapped_column(Text)
     match_type: Mapped[str] = mapped_column(String(16), default="contains")
+    # Which inbox this rule listens on: "comments", "dms" or "both". Rules made before
+    # DM automation existed have no value, so the default keeps them comment-only.
+    applies_to: Mapped[str] = mapped_column(String(16), default="comments", server_default="comments")
     keywords: Mapped[list[str]] = mapped_column(JSON, default=list)
     dm_message: Mapped[str] = mapped_column(Text)
     public_reply: Mapped[str | None] = mapped_column(Text)
@@ -71,6 +74,17 @@ class ProcessedComment(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, index=True)
 
 
+class ProcessedMessage(Base):
+    """One row per DM we've answered. Same trick as ProcessedComment: the primary key
+    makes "reply to each message once" atomic even when Meta redelivers the event."""
+
+    __tablename__ = "processed_messages"
+
+    message_id: Mapped[str] = mapped_column(String(255), primary_key=True)
+    ig_user_id: Mapped[str] = mapped_column(String(64), index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, index=True)
+
+
 class Activity(Base):
     __tablename__ = "activity"
     __table_args__ = (Index("ix_activity_account_created", "ig_user_id", "created_at"),)
@@ -83,6 +97,11 @@ class Activity(Base):
     media_id: Mapped[str | None] = mapped_column(String(64))
     username: Mapped[str | None] = mapped_column(String(64))
     comment_text: Mapped[str | None] = mapped_column(Text)
+    # "comment" or "dm". For a DM there is no comment, so comment_id is blank and the
+    # message id goes in message_id instead.
+    source: Mapped[str] = mapped_column(String(8), default="comment", server_default="comment")
+    message_id: Mapped[str | None] = mapped_column(String(255))
+    sender_id: Mapped[str | None] = mapped_column(String(64))
     status: Mapped[str] = mapped_column(String(16))  # "sent" | "failed"
     error: Mapped[str | None] = mapped_column(Text)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)

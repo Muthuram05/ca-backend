@@ -8,6 +8,7 @@ class R:
     keywords: list[str] = field(default_factory=lambda: ["link"])
     match_type: str = "contains"
     media_id: str | None = None
+    applies_to: str | None = None
     enabled: bool = True
     created_at: str = "2026-01-01"
     id: str = "r"
@@ -83,3 +84,31 @@ def test_preview():
     result = preview([R(public_reply="Sent {username}!")], None, "link", "sam")
     assert (result.dm, result.public_reply) == ("Hi @sam", "Sent @sam!")
     assert preview([R()], None, "nope", "sam").rule is None
+
+
+def test_a_rule_without_a_scope_stays_on_comments():
+    """applies_to is unset here, as it is on every row that predates the column."""
+    assert find_matching_rule([R()], "reel1", "link") is not None
+    assert find_matching_rule([R()], None, "link", source="dm") is None
+
+
+def test_rules_only_answer_the_inbox_they_opted_into():
+    comments, dms, both = R(applies_to="comments"), R(applies_to="dms"), R(applies_to="both")
+    assert find_matching_rule([dms], "reel1", "link") is None
+    assert find_matching_rule([comments], None, "link", source="dm") is None
+    for rule in (dms, both):
+        assert find_matching_rule([rule], None, "link", source="dm") is rule
+    for rule in (comments, both):
+        assert find_matching_rule([rule], "reel1", "link") is rule
+
+
+def test_a_reel_pinned_rule_never_answers_a_dm():
+    pinned = R(applies_to="both", media_id="reel1")
+    assert find_matching_rule([pinned], "reel1", "link") is pinned
+    assert find_matching_rule([pinned], None, "link", source="dm") is None
+
+
+def test_preview_follows_the_source():
+    rules = [R(applies_to="dms", dm_message="DM only")]
+    assert preview(rules, None, "link", "fan", "dm").dm == "DM only"
+    assert preview(rules, "reel1", "link", "fan").rule is None
