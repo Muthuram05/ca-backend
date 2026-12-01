@@ -46,12 +46,28 @@ class Settings:
     # reachable with Instagram-only permissions leads from it back to the account.
     ig_user_id: str = ""
     graph_version: str = "v23.0"
+    # Google Cloud console > APIs & Services > Credentials > OAuth client (Web application).
+    # People sign in with Google first and connect Instagram afterwards. Left blank, the
+    # "Continue with Google" button explains that sign-in isn't set up yet.
+    google_client_id: str = ""
+    google_client_secret: str = ""
+    # The marketing site(s) whose /sign-in page can start sign-in and ask who is signed
+    # in, e.g. https://stilltyping.in. Comma-separated; the first is where people return.
+    site_urls: tuple[str, ...] = ()
+
+    @property
+    def site_url(self) -> str:
+        return self.site_urls[0] if self.site_urls else ""
     # Optional: folder with a built ca-frontend (npm run build) to serve from this same app
     frontend_dist: Path | None = None
 
     @property
     def redirect_uri(self) -> str:
         return f"{self.base_url}/auth/instagram/callback"
+
+    @property
+    def google_redirect_uri(self) -> str:
+        return f"{self.base_url}/auth/google/callback"
 
     @property
     def cookie_secure(self) -> bool:
@@ -84,5 +100,8 @@ class Settings:
             ig_business_id=env.get("IG_BUSINESS_ID") or "",
             ig_user_id=env.get("IG_USER_ID") or "",
             graph_version=env.get("IG_GRAPH_VERSION") or "v23.0",
+            google_client_id=env.get("GOOGLE_CLIENT_ID") or "",
+            google_client_secret=env.get("GOOGLE_CLIENT_SECRET") or "",
+            site_urls=tuple(u.strip().rstrip("/") for u in (env.get("SITE_URL") or "").split(",") if u.strip()),
             frontend_dist=Path(env["FRONTEND_DIST"]) if env.get("FRONTEND_DIST") else None,
         )

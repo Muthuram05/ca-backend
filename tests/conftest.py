@@ -15,11 +15,13 @@ from fastapi.testclient import TestClient
 from sqlalchemy import create_engine
 
 from app.config import Settings, normalize_database_url
+from app.google import TOKEN_URL, USERINFO_URL, GoogleClient
 from app.instagram import InstagramClient
 from app.main import create_app
 from app.models import Base
 
 GRAPH = "https://graph.facebook.com/v23.0"
+GOOGLE_PROFILE = {"sub": "google-1", "email": "shop@example.com", "email_verified": True, "name": "Shop Owner"}
 IG_USER_ID = "17841400000000001"
 APP_SCOPED_ID = "9876543210"
 
@@ -48,6 +50,8 @@ def settings(database_url, tmp_path):
         token_encryption_key=Fernet.generate_key().decode(),
         database_url=database_url,
         frontend_dist=tmp_path / "no-frontend",
+        google_client_id="google-id",
+        google_client_secret="google-secret",
     )
 
 
@@ -59,9 +63,21 @@ def ig_mock():
 
 
 @pytest.fixture
-def app(settings, ig_mock):
+def google_mock():
+    """Fake Google. Each test signs in as GOOGLE_PROFILE unless it sets its own."""
+    router = respx.MockRouter(assert_all_called=False, assert_all_mocked=True)
+    router.post(TOKEN_URL).respond(json={"access_token": "g-token", "id_token": "x", "token_type": "Bearer"})
+    router.get(USERINFO_URL, name="userinfo").respond(json=GOOGLE_PROFILE)
+    return router
+
+
+@pytest.fixture
+def app(settings, ig_mock, google_mock):
     ig = InstagramClient(settings, http=httpx.Client(transport=httpx.MockTransport(ig_mock.handler)))
-    return create_app(settings, ig=ig, run_background_jobs=False)
+    google = GoogleClient(settings, http=httpx.Client(transport=httpx.MockTransport(google_mock.handler)))
+    app = create_app(settings, ig=ig, google=google, run_background_jobs=False)
+    app.state.google_mock = google_mock
+    return app
 
 
 @pytest.fixture
@@ -102,7 +118,19 @@ def mock_login(ig_mock, *, token="long-token", user_id=IG_USER_ID, username="cre
         )
 
 
-def login(client, ig_mock, **kwargs):
+def google_login(client, profile: dict | None = None, ref: str | None = None):
+    """Signs in with (fake) Google. Pass a profile to sign in as someone else."""
+    if profile is not None:
+        client.app.state.google_mock.routes["userinfo"].respond(json={"email_verified": True, **profile})
+    start = client.get("/auth/google" + (f"?ref={ref}" if ref else ""), follow_redirects=False)
+    state = parse_qs(urlparse(start.headers["location"]).query)["state"][0]
+    return client.get(f"/auth/google/callback?code=g-code&state={state}", follow_redirects=False)
+
+
+def login(client, ig_mock, google: bool = True, **kwargs):
+    """Signs in with Google (unless already signed in), then connects Instagram."""
+    if google and client.get("/api/session").status_code == 401:
+        assert google_login(client).headers["location"] == "/"
     mock_login(ig_mock, **kwargs)
     start = client.get("/auth/instagram", follow_redirects=False)
     state = parse_qs(urlparse(start.headers["location"]).query)["state"][0]

@@ -18,7 +18,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from app.config import Settings  # noqa: E402
 from app.main import create_app  # noqa: E402
-from fake_instagram import FakeInstagram  # noqa: E402
+from fake_instagram import FakeGoogle, FakeInstagram  # noqa: E402
 
 PORT = int(os.environ.get("E2E_PORT", "8765"))
 BASE_URL = f"http://127.0.0.1:{PORT}"
@@ -39,7 +39,7 @@ def build_app():
         frontend_dist=Path(os.environ["FRONTEND_DIST"]) if os.environ.get("FRONTEND_DIST") else None,
     )
     fake = FakeInstagram(BASE_URL)
-    app = create_app(settings, ig=fake, run_background_jobs=False)
+    app = create_app(settings, ig=fake, google=FakeGoogle(BASE_URL), run_background_jobs=False)
 
     # Test-only peek at what would have been sent to Instagram
     @app.get("/__fake__/sent")

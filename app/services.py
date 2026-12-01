@@ -7,9 +7,21 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, sessionmaker
 
 from .config import Settings
+from .google import GoogleClient
 from .instagram import InstagramClient, InstagramError, is_auth_error
 from .matcher import find_matching_rule, render_message
-from .models import Account, Activity, ProcessedComment, ProcessedMessage, Rule, as_utc, utcnow
+from .plan import allowance, mark_referral_qualified
+from .models import (
+    INSTAGRAM_ACCOUNTS_PER_USER,
+    Account,
+    Activity,
+    ProcessedComment,
+    ProcessedMessage,
+    Rule,
+    User,
+    as_utc,
+    utcnow,
+)
 from .security import TokenCipher
 
 log = logging.getLogger("reeldm")
@@ -37,6 +49,49 @@ class AppContext:
     sessions: sessionmaker[Session]
     ig: InstagramClient
     cipher: TokenCipher
+    google: GoogleClient
+
+
+class ConnectRefused(Exception):
+    """An Instagram login that worked, but may not be attached to this person."""
+
+
+def mask_email(email: str) -> str:
+    name, _, domain = email.partition("@")
+    return f"{name[:2]}{'•' * max(1, len(name) - 2)}@{domain}"
+
+
+def sign_in_with_google(ctx: AppContext, profile: dict, referral_code: str | None = None) -> User:
+    """Finds or creates the person behind a Google sign-in.
+
+    Matched on Google's stable id first. An email match links a Google id to a row that
+    has none yet; a row already tied to a different Google id is never taken over.
+    """
+    with ctx.sessions() as db:
+        user = db.scalar(select(User).where(User.google_sub == profile["sub"]))
+        if user is None:
+            by_email = db.scalar(select(User).where(User.email == profile["email"]))
+            if by_email is not None and by_email.google_sub not in (None, profile["sub"]):
+                raise ConnectRefused("That email already belongs to a different Google account.")
+            if by_email is None:
+                user = User(email=profile["email"], created_at=utcnow())
+                # Only someone brand new can arrive "invited"; never yourself.
+                inviter = (
+                    db.scalar(select(User).where(User.referral_code == referral_code.strip().upper()))
+                    if referral_code
+                    else None
+                )
+                user.referred_by = inviter.id if inviter else None
+            else:
+                user = by_email
+            user.google_sub = profile["sub"]
+        user.email = profile["email"]
+        user.name = profile.get("name")
+        user.picture_url = profile.get("picture")
+        user.last_login_at = utcnow()
+        db.add(user)
+        db.commit()
+        return user
 
 
 def handle_comment(ctx: AppContext, ig_user_id: str, comment: dict) -> None:
@@ -58,6 +113,11 @@ def handle_comment(ctx: AppContext, ig_user_id: str, comment: dict) -> None:
         rules = db.scalars(select(Rule).where(Rule.ig_user_id == ig_user_id)).all()
         rule = find_matching_rule(rules, media_id, text)
         if rule is None:
+            return
+        if allowance(db, account).stopped:
+            # Past the monthly limit and its grace replies. Nothing is claimed, so
+            # nothing is recorded as answered; the dashboard shows the meter as full.
+            log.info("Monthly reply limit reached for %s", ig_user_id)
             return
 
         # Meta can deliver the same event more than once; the primary key makes sure we DM once
@@ -83,6 +143,7 @@ def handle_comment(ctx: AppContext, ig_user_id: str, comment: dict) -> None:
             ctx.ig.send_private_reply(token, ig_user_id, comment_id, render_message(rule.dm_message, username))
             activity.status = "sent"
             db.execute(update(Rule).where(Rule.id == rule.id).values(sent_count=Rule.sent_count + 1))
+            mark_referral_qualified(db, account)
             if rule.public_reply:
                 try:
                     ctx.ig.reply_to_comment(token, comment_id, render_message(rule.public_reply, username))
@@ -121,6 +182,11 @@ def handle_message(ctx: AppContext, ig_user_id: str, event: dict) -> None:
         rules = db.scalars(select(Rule).where(Rule.ig_user_id == ig_user_id)).all()
         rule = find_matching_rule(rules, None, text, source="dm")
         if rule is None:
+            return
+        if allowance(db, account).stopped:
+            # Past the monthly limit and its grace replies. Nothing is claimed, so
+            # nothing is recorded as answered; the dashboard shows the meter as full.
+            log.info("Monthly reply limit reached for %s", ig_user_id)
             return
 
         recent = db.scalar(
@@ -162,6 +228,7 @@ def handle_message(ctx: AppContext, ig_user_id: str, event: dict) -> None:
             ctx.ig.send_direct_message(token, ig_user_id, sender_id, render_message(rule.dm_message, username))
             activity.status = "sent"
             db.execute(update(Rule).where(Rule.id == rule.id).values(sent_count=Rule.sent_count + 1))
+            mark_referral_qualified(db, account)
         except (InstagramError, ValueError) as exc:
             log.warning("DM reply to %s failed: %s", sender_id, exc)
             activity.status = "failed"
@@ -171,8 +238,30 @@ def handle_message(ctx: AppContext, ig_user_id: str, event: dict) -> None:
         db.commit()
 
 
-def connect_account(ctx: AppContext, code: str) -> Account:
-    """Finishes Instagram login: code -> long-lived token -> profile -> webhook subscription."""
+def check_can_connect(db: Session, user_id: str, ig_user_id: str, username: str) -> None:
+    """Refuses an Instagram account that belongs to someone else, or one over the plan."""
+    existing = db.get(Account, ig_user_id)
+    if existing is not None and existing.user_id not in (None, user_id):
+        owner = db.get(User, existing.user_id)
+        who = f" ({mask_email(owner.email)})" if owner else ""
+        raise ConnectRefused(
+            f"@{username} is already connected to another stilltyping sign-in{who}. "
+            "Sign in with that Google account instead."
+        )
+    others = db.scalars(
+        select(Account).where(Account.user_id == user_id, Account.ig_user_id != ig_user_id)
+    ).all()
+    if len(others) >= INSTAGRAM_ACCOUNTS_PER_USER:
+        names = ", ".join(f"@{a.username}" for a in others)
+        raise ConnectRefused(
+            f"The free plan connects one Instagram account, and {names} is already connected. "
+            "Disconnect it first to switch."
+        )
+
+
+def connect_account(ctx: AppContext, code: str, user_id: str) -> Account:
+    """Finishes Instagram login: code -> long-lived token -> profile -> webhook subscription,
+    and attaches the account to the signed-in person."""
     short = ctx.ig.exchange_code(code)
     long = ctx.ig.get_long_lived_token(short["access_token"])
     token = long["access_token"]
@@ -181,6 +270,10 @@ def connect_account(ctx: AppContext, code: str) -> Account:
     # The account is discovered by probing several Graph edges, so record which identity
     # came back. Never log the token itself.
     log.info("Instagram login resolved @%s (%s)", profile.get("username"), ig_user_id)
+
+    # Before anything is stored or subscribed: is this person allowed this account?
+    with ctx.sessions() as db:
+        check_can_connect(db, user_id, ig_user_id, profile.get("username") or ig_user_id)
 
     webhook_error = None
     try:
@@ -205,6 +298,7 @@ def connect_account(ctx: AppContext, code: str) -> Account:
         account.webhook_error = webhook_error
         account.subscribed_fields = ctx.ig.WEBHOOK_FIELDS if webhook_error is None else ""
         account.token_invalid = False  # this token is brand new, whatever the old one did
+        account.user_id = user_id
         db.add(account)
         db.commit()
         return account
@@ -271,6 +365,17 @@ def delete_account_data(ctx: AppContext, user_id: str) -> bool:
             db.delete(account)
         db.commit()
         return bool(accounts)
+
+
+def delete_user_data(ctx: AppContext, user_id: str) -> None:
+    """Removes a person entirely: every Instagram account they connected, then them."""
+    with ctx.sessions() as db:
+        ig_ids = list(db.scalars(select(Account.ig_user_id).where(Account.user_id == user_id)))
+    for ig_user_id in ig_ids:
+        delete_account_data(ctx, ig_user_id)
+    with ctx.sessions() as db:
+        db.execute(delete(User).where(User.id == user_id))
+        db.commit()
 
 
 def account_stats(db: Session, ig_user_id: str) -> dict:

@@ -6,12 +6,19 @@ from pydantic import BaseModel, Field, field_validator, model_validator
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from ..deps import current_account, get_ctx, get_db
+from ..deps import current_account, current_user, get_ctx, get_db, user_account
 from ..instagram import InstagramError
 from ..matcher import parse_keywords, preview
+from ..models import Account, Activity, PlanInterest, Rule, User, as_utc, utcnow
+from ..plan import ACTIVE_AUTOMATIONS, active_automations, replies_this_month, usage
 from ..security import analytics_id
-from ..models import Account, Activity, Rule, as_utc
-from ..services import AppContext, account_stats, delete_account_data, resubscribe_webhooks
+from ..services import (
+    AppContext,
+    account_stats,
+    delete_account_data,
+    delete_user_data,
+    resubscribe_webhooks,
+)
 
 router = APIRouter(prefix="/api")
 
@@ -81,6 +88,11 @@ class EnabledIn(BaseModel):
     enabled: bool
 
 
+class PlanInterestIn(BaseModel):
+    replies_wanted: Literal["3000", "5000", "10000", "more"]
+    note: str | None = Field(None, max_length=500)
+
+
 class TestCommentIn(BaseModel):
     text: str = Field(..., max_length=2200)
     media_id: str | None = None
@@ -115,7 +127,7 @@ class ActivityOut(BaseModel):
 # ---------- Account ----------
 
 
-def _me(db: Session, account: Account, secret: str = "") -> dict:
+def _me(db: Session, account: Account, secret: str = "", base_url: str = "") -> dict:
     return {
         "ig_user_id": account.ig_user_id,
         # Product analytics identifies people by this, never by the Instagram id
@@ -128,6 +140,21 @@ def _me(db: Session, account: Account, secret: str = "") -> dict:
         "webhook_error": account.webhook_error,
         "token_invalid": account.token_invalid,
         "stats": account_stats(db, account.ig_user_id),
+        "plan": usage(db, account, base_url),
+    }
+
+
+def _user(user: User) -> dict:
+    return {"id": user.id, "email": user.email, "name": user.name, "picture_url": user.picture_url}
+
+
+@router.get("/session")
+def session(db: Session = Depends(get_db), user: User = Depends(current_user), ctx: AppContext = Depends(get_ctx)):
+    """Who is signed in, and their Instagram account once it is connected (else null)."""
+    account = user_account(db, user)
+    return {
+        "user": _user(user),
+        "account": _me(db, account, ctx.settings.session_secret, ctx.settings.base_url) if account else None,
     }
 
 
@@ -137,7 +164,7 @@ def me(
     account: Account = Depends(current_account),
     ctx: AppContext = Depends(get_ctx),
 ):
-    return _me(db, account, ctx.settings.session_secret)
+    return _me(db, account, ctx.settings.session_secret, ctx.settings.base_url)
 
 
 @router.post("/account/resubscribe")
@@ -148,13 +175,39 @@ def resubscribe(
 ):
     resubscribe_webhooks(ctx, account.ig_user_id)
     db.refresh(account)
-    return _me(db, account, ctx.settings.session_secret)
+    return _me(db, account, ctx.settings.session_secret, ctx.settings.base_url)
 
 
 @router.delete("/account", status_code=204)
-def delete_account(request: Request, account: Account = Depends(current_account), ctx: AppContext = Depends(get_ctx)):
-    delete_account_data(ctx, account.ig_user_id)
+def delete_account(request: Request, user: User = Depends(current_user), ctx: AppContext = Depends(get_ctx)):
+    """Deletes the person: their sign-in, every Instagram account they connected, all of it."""
+    delete_user_data(ctx, user.id)
     request.session.clear()
+    return Response(status_code=204)
+
+
+@router.delete("/instagram", status_code=204)
+def disconnect_instagram(account: Account = Depends(current_account), ctx: AppContext = Depends(get_ctx)):
+    """Disconnects Instagram and deletes its automations and log. The sign-in stays."""
+    delete_account_data(ctx, account.ig_user_id)
+    return Response(status_code=204)
+
+
+@router.post("/plan/interest", status_code=204)
+def plan_interest(
+    body: PlanInterestIn,
+    db: Session = Depends(get_db),
+    user: User = Depends(current_user),
+    account: Account = Depends(current_account),
+):
+    """The answer to "Need more replies?". One per person; a second answer replaces it."""
+    row = db.get(PlanInterest, user.id) or PlanInterest(user_id=user.id)
+    row.replies_wanted = body.replies_wanted
+    row.note = (body.note or "").strip() or None
+    row.replies_used = replies_this_month(db, account.ig_user_id)
+    row.created_at = utcnow()
+    db.add(row)
+    db.commit()
     return Response(status_code=204)
 
 
@@ -180,6 +233,14 @@ def _get_rule(db: Session, account: Account, rule_id: str) -> Rule:
     return rule
 
 
+def _check_room(db: Session, account: Account) -> None:
+    if active_automations(db, account.ig_user_id) >= ACTIVE_AUTOMATIONS:
+        raise HTTPException(
+            status_code=409,
+            detail=f"The free plan runs {ACTIVE_AUTOMATIONS} automations at once. Pause one to switch this on.",
+        )
+
+
 @router.get("/rules", response_model=list[RuleOut])
 def list_rules(db: Session = Depends(get_db), account: Account = Depends(current_account)):
     return _rules(db, account.ig_user_id)
@@ -187,6 +248,8 @@ def list_rules(db: Session = Depends(get_db), account: Account = Depends(current
 
 @router.post("/rules", response_model=RuleOut, status_code=201)
 def create_rule(body: RuleIn, db: Session = Depends(get_db), account: Account = Depends(current_account)):
+    if body.enabled:
+        _check_room(db, account)
     rule = Rule(ig_user_id=account.ig_user_id, **body.model_dump())
     db.add(rule)
     db.commit()
@@ -198,6 +261,8 @@ def update_rule(
     rule_id: str, body: RuleIn, db: Session = Depends(get_db), account: Account = Depends(current_account)
 ):
     rule = _get_rule(db, account, rule_id)
+    if body.enabled and not rule.enabled:
+        _check_room(db, account)
     for key, value in body.model_dump().items():
         setattr(rule, key, value)
     db.commit()
@@ -209,6 +274,8 @@ def toggle_rule(
     rule_id: str, body: EnabledIn, db: Session = Depends(get_db), account: Account = Depends(current_account)
 ):
     rule = _get_rule(db, account, rule_id)
+    if body.enabled and not rule.enabled:
+        _check_room(db, account)
     rule.enabled = body.enabled
     db.commit()
     return rule

@@ -7,10 +7,12 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse
 from sqlalchemy import text
+from starlette.middleware.cors import CORSMiddleware
 from starlette.middleware.sessions import SessionMiddleware
 
 from .config import Settings
 from .database import create_tables, make_engine, make_session_factory
+from .google import GoogleClient
 from .instagram import InstagramClient
 from .routes import api, auth, webhook
 from .security import TokenCipher
@@ -42,6 +44,7 @@ def create_app(
     settings: Settings | None = None,
     ig: InstagramClient | None = None,
     run_background_jobs: bool = True,
+    google: GoogleClient | None = None,
 ) -> FastAPI:
     settings = settings or Settings.from_env()
     engine = make_engine(settings.database_url)
@@ -50,6 +53,7 @@ def create_app(
         sessions=make_session_factory(engine),
         ig=ig or InstagramClient(settings),
         cipher=TokenCipher(settings.token_encryption_key),
+        google=google or GoogleClient(settings),
     )
 
     @asynccontextmanager
@@ -81,6 +85,19 @@ def create_app(
         same_site="lax",
         https_only=settings.cookie_secure,
     )
+
+    if settings.site_urls:
+        # The marketing site's /sign-in asks who is signed in (GET /api/session) and can
+        # log out. The two are the same site (stilltyping.in and automation.stilltyping.in),
+        # so the Lax session cookie travels with these requests; only these origins may read
+        # the answers.
+        app.add_middleware(
+            CORSMiddleware,
+            allow_origins=list(settings.site_urls),
+            allow_credentials=True,
+            allow_methods=["GET", "POST"],
+            allow_headers=[],
+        )
 
     @app.exception_handler(RequestValidationError)
     async def validation_error(_request: Request, exc: RequestValidationError):

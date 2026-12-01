@@ -4,7 +4,7 @@ from app.instagram import InstagramClient, InstagramError
 from app.main import run_maintenance
 from app.models import Account, Activity, Rule
 from app.services import resubscribe_outdated_accounts
-from conftest import GRAPH, IG_USER_ID, login, make_rule
+from conftest import GRAPH, IG_USER_ID, google_login, login, make_rule
 
 
 @pytest.mark.parametrize(
@@ -78,6 +78,7 @@ def test_cannot_touch_another_accounts_rules(logged_in, ig_mock, ctx):
     rule = make_rule(logged_in)
     logged_in.post("/auth/logout")
     ig_mock.routes.clear()
+    google_login(logged_in, {"sub": "google-2", "email": "other@example.com"})
     login(logged_in, ig_mock, user_id="17841400000000002", username="someone_else")
 
     assert logged_in.get("/api/rules").json() == []

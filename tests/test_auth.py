@@ -2,13 +2,14 @@ import logging
 from urllib.parse import parse_qs, urlparse
 
 from app.models import Account, Activity, ProcessedComment, ProcessedMessage, Rule
-from conftest import APP_SCOPED_ID, IG_USER_ID, login, make_rule
+from conftest import APP_SCOPED_ID, IG_USER_ID, google_login, login, make_rule
 from test_security_config import signed_request
 
 
 def test_login_redirects_to_facebook_with_config_and_state(client):
     # Facebook Login for Business: the configuration carries the permissions,
     # so the dialog takes a config_id instead of a scope list.
+    google_login(client)
     res = client.get("/auth/instagram", follow_redirects=False)
     assert res.status_code == 303
     url = urlparse(res.headers["location"])
@@ -80,6 +81,7 @@ def test_callback_keeps_instagram_error_detail_out_of_the_url(client, ig_mock, c
     ig_mock.get("https://graph.facebook.com/v23.0/oauth/access_token").respond(
         400, json={"error_type": "OAuthException", "code": 400, "error_message": "Invalid code"}
     )
+    google_login(client)
     start = client.get("/auth/instagram", follow_redirects=False)
     state = parse_qs(urlparse(start.headers["location"]).query)["state"][0]
     with caplog.at_level(logging.WARNING, logger="reeldm"):
@@ -91,7 +93,7 @@ def test_callback_keeps_instagram_error_detail_out_of_the_url(client, ig_mock, c
     # ids. The person logging in gets a plain message; the detail goes to the logs.
     assert "Invalid" not in location
     assert "Invalid code" in caplog.text
-    assert client.get("/api/me").status_code == 401
+    assert client.get("/api/me").status_code == 409  # signed in, Instagram not connected
 
 
 def test_logout(logged_in):
@@ -131,7 +133,9 @@ def test_data_deletion_callback_removes_everything(logged_in, ctx):
         assert db.get(Account, IG_USER_ID) is None
         for table in ACCOUNT_TABLES:
             assert db.query(table).count() == 0, f"{table.__tablename__} still holds the user's rows"
-    assert logged_in.get("/api/me").status_code == 401
+    # The Google sign-in is not Instagram data; it stays, asking to connect again
+    assert logged_in.get("/api/me").status_code == 409
+    assert logged_in.get("/api/session").json()["account"] is None
 
 
 def test_deauthorize_callback(logged_in, ctx):

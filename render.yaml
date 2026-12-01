@@ -16,6 +16,12 @@ services:
         sync: false
       - key: TOKEN_ENCRYPTION_KEY
         sync: false
+      - key: GOOGLE_CLIENT_ID
+        sync: false
+      - key: GOOGLE_CLIENT_SECRET
+        sync: false
+      - key: SITE_URL
+        value: https://stilltyping.in,https://www.stilltyping.in
       - key: WEBHOOK_VERIFY_TOKEN
         generateValue: true
       - key: SESSION_SECRET

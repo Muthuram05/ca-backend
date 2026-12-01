@@ -38,6 +38,7 @@ ADDED_COLUMNS: dict[str, dict[str, str]] = {
     "accounts": {
         "subscribed_fields": "VARCHAR(255) NOT NULL DEFAULT ''",
         "token_invalid": "BOOLEAN NOT NULL DEFAULT false",
+        "user_id": "VARCHAR(36) REFERENCES users(id) ON DELETE SET NULL",
     },
     "rules": {"applies_to": "VARCHAR(16) NOT NULL DEFAULT 'comments'"},
     "activity": {

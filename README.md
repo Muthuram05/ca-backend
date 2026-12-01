@@ -6,7 +6,14 @@ The React dashboard lives in [ca-frontend](https://github.com/admin-stilltyping/
 
 What this service does:
 
-- **Instagram login** (OAuth). Long-lived tokens are encrypted in the database and refreshed automatically.
+- **Sign in with Google**, then **connect Instagram**. Every Instagram account is recorded against the
+  person who connected it; nobody else can connect it, and the free plan allows one per person.
+  Accounts connected before Google sign-in existed are claimed by the first signed-in person to reconnect them.
+- **Instagram connect** (OAuth). Long-lived tokens are encrypted in the database and refreshed automatically.
+- **The free plan** ([app/plan.py](app/plan.py)): 5 active automations, 1,500 delivered replies a month
+  (reset on the 1st, India time) with 500 grace replies before anything stops, a "Need more replies?"
+  answer saved per person, and invite links worth +500 a month to both shops (up to +2,000) once the
+  invited shop sends its first real reply, for as long as it stays connected.
 - **Automations API**: create, update, pause and delete automations, plus a dry-run "what would this send"
   endpoint. Each automation listens on comments, on DMs, or on both.
 - **Webhook** `/webhook`: verifies Meta's signature, then answers each matching comment **exactly once**
@@ -48,6 +55,8 @@ and `ngrok http 5173`. Put the ngrok **https** URL in `BASE_URL` and open that U
 | Variable | Value |
 | --- | --- |
 | `BASE_URL` | Public URL of the **frontend** (ngrok URL locally, Netlify URL in production) |
+| `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` | Google Cloud → Credentials → OAuth client (Web). Redirect URI: `BASE_URL/auth/google/callback` |
+| `SITE_URL` | The marketing site (e.g. `https://stilltyping.in`). Its /sign-in starts Google sign-in, people return there to connect Instagram, and it may ask who is signed in (CORS). Comma-separate extra origins |
 | `IG_APP_ID`, `IG_APP_SECRET` | Meta app → App settings → Basic |
 | `IG_CONFIG_ID` | Meta app → Instagram → API setup with Unified login → Configuration ID |
 | `IG_USER_ID` | **Required today** — the Instagram account's id. See *Finding the account*, below |

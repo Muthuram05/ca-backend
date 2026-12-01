@@ -1,3 +1,4 @@
+import secrets
 import uuid
 from datetime import datetime, timezone
 
@@ -18,6 +19,51 @@ def as_utc(value: datetime | None) -> datetime | None:
 
 class Base(DeclarativeBase):
     pass
+
+
+REFERRAL_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+
+
+def new_referral_code() -> str:
+    return "".join(secrets.choice(REFERRAL_ALPHABET) for _ in range(8))
+
+
+class User(Base):
+    """A person who signs in to stilltyping, with Google. Instagram accounts hang off it."""
+
+    __tablename__ = "users"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    email: Mapped[str] = mapped_column(String(320), unique=True)
+    # Google's stable account id ("sub"). Emails can change; this never does.
+    google_sub: Mapped[str | None] = mapped_column(String(255), unique=True)
+    name: Mapped[str | None] = mapped_column(String(255))
+    picture_url: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    last_login_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    # Their invite link carries this. Short, and without look-alike characters.
+    referral_code: Mapped[str] = mapped_column(String(16), unique=True, default=new_referral_code)
+    # Who invited them, if anyone; set once, when the account is created.
+    referred_by: Mapped[str | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+    # When their shop sent its first real reply. Only then does the invite earn a bonus.
+    referral_qualified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class PlanInterest(Base):
+    """An answer to "Need more replies?", asked once someone reaches their monthly limit.
+    No price was shown; this is the list the first paid plan is built for."""
+
+    __tablename__ = "plan_interest"
+
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    replies_wanted: Mapped[str] = mapped_column(String(16))
+    note: Mapped[str | None] = mapped_column(Text)
+    replies_used: Mapped[int] = mapped_column(Integer, default=0)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+# The free plan connects one Instagram account to each sign-in.
+INSTAGRAM_ACCOUNTS_PER_USER = 1
 
 
 class Account(Base):
@@ -43,6 +89,10 @@ class Account(Base):
     # re-subscribing sends the same dead token and fails identically, so the dashboard
     # has to ask the person to log in again rather than offering to retry.
     token_invalid: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"))
+    # Who connected this Instagram account. Blank only for accounts connected before
+    # Google sign-in existed; the first signed-in person to connect one again claims it,
+    # automations and all.
+    user_id: Mapped[str | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), index=True)
     connected_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
 

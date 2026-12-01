@@ -65,3 +65,18 @@ class FakeInstagram:
 
     def get_sender_username(self, token: str, sender_id: str) -> str | None:
         return "demo.follower"
+
+
+class FakeGoogle:
+    """Stand-in for GoogleClient: "Continue with Google" signs straight in as one person."""
+
+    configured = True
+
+    def __init__(self, base_url: str):
+        self.base_url = base_url
+
+    def authorize_url(self, state: str, code_challenge: str) -> str:
+        return f"{self.base_url}/auth/google/callback?{urlencode({'code': 'fake-google', 'state': state})}"
+
+    def fetch_profile(self, code: str, code_verifier: str) -> dict:
+        return {"sub": "fake-google-1", "email": "demo@shop.test", "name": "Demo Shop", "picture": None}
