@@ -48,7 +48,7 @@ class FakeInstagram:
     def subscribe_to_webhooks(self, token: str, ig_user_id: str) -> dict:
         return {"success": True}
 
-    def list_media(self, token: str, ig_user_id: str, limit: int = 30) -> list[dict]:
+    def list_media(self, token: str, ig_user_id: str, limit: int = 100) -> list[dict]:
         return self.media
 
     def send_private_reply(self, token: str, ig_user_id: str, comment_id: str, text: str) -> dict:

@@ -216,7 +216,9 @@ class InstagramClient:
             params={"subscribed_fields": self.WEBHOOK_FIELDS, "access_token": token},
         )
 
-    def list_media(self, token: str, ig_user_id: str, limit: int = 30) -> list[dict]:
+    def list_media(self, token: str, ig_user_id: str, limit: int = 100) -> list[dict]:
+        # 100 is the most one page returns; the reel picker searches and filters by date
+        # over these in the browser.
         body = self._request(
             "GET",
             f"{self.graph}/{ig_user_id}/media",
