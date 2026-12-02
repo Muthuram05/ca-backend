@@ -9,7 +9,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from .config import Settings
 from .google import GoogleClient
 from .instagram import InstagramClient, InstagramError, is_auth_error
-from .matcher import find_matching_rule, render_message
+from .matcher import clean_username, contains_blocked_word, find_matching_rule, render_message
 from .plan import allowance, mark_referral_qualified
 from .models import (
     INSTAGRAM_ACCOUNTS_PER_USER,
@@ -28,8 +28,10 @@ log = logging.getLogger("reeldm")
 
 PROCESSED_COMMENT_TTL = timedelta(days=8)  # private replies are only allowed for 7 days
 PROCESSED_MESSAGE_TTL = timedelta(days=2)  # a DM can only be answered inside a 24-hour window
-# One person asking three things in a row shouldn't get three automatic DMs.
-DM_REPLIES_PER_SENDER_PER_HOUR = 3
+# One person asking three things in a row shouldn't get three automatic DMs. This holds
+# for every source (comments, DMs, stories), on top of each account's own cooldown.
+REPLIES_PER_PERSON_PER_HOUR = 3
+DM_REPLIES_PER_SENDER_PER_HOUR = REPLIES_PER_PERSON_PER_HOUR  # the old name, kept for imports
 ACTIVITY_RETENTION = timedelta(days=90)
 REFRESH_WHEN_EXPIRING_WITHIN = timedelta(days=10)
 
@@ -94,16 +96,71 @@ def sign_in_with_google(ctx: AppContext, profile: dict, referral_code: str | Non
         return user
 
 
+def held_back(
+    db: Session, account: Account, rule: Rule, sender_id: str, username: str | None, text: str
+) -> str | None:
+    """Spam control: why this person shouldn't get an automatic reply right now, or None.
+
+    Checked after an automation matched, so the reason can be shown in the activity log.
+    """
+    if username and clean_username(username) in {clean_username(u) for u in account.blocked_users or []}:
+        return f"@{clean_username(username)} is on your blocked list"
+    word = contains_blocked_word(text, account.blocked_words or [])
+    if word:
+        return f"Contains a blocked word: {word}"
+    if not sender_id:
+        return None  # nothing to recognise them by again
+
+    answered = (
+        select(Activity.created_at)
+        .where(
+            Activity.ig_user_id == account.ig_user_id,
+            Activity.sender_id == sender_id,
+            Activity.status.in_(("sent", "failed")),
+        )
+        .order_by(Activity.created_at.desc())
+    )
+    if rule.once_per_person and db.scalar(
+        select(func.count()).select_from(
+            answered.where(Activity.rule_id == rule.id, Activity.status == "sent").subquery()
+        )
+    ):
+        return "Already sent this automation to them once"
+    last = as_utc(db.scalar(answered.limit(1)))
+    cooldown = account.reply_cooldown_minutes or 0
+    if cooldown and last and last > utcnow() - timedelta(minutes=cooldown):
+        return f"Replied to them in the last {_minutes(cooldown)}"
+    recent = db.scalar(
+        select(func.count()).select_from(
+            answered.where(Activity.created_at >= utcnow() - timedelta(hours=1)).subquery()
+        )
+    )
+    if (recent or 0) >= REPLIES_PER_PERSON_PER_HOUR:
+        return f"Already replied to them {REPLIES_PER_PERSON_PER_HOUR} times this hour"
+    return None
+
+
+def _minutes(value: int) -> str:
+    if value % 1440 == 0:
+        days = value // 1440
+        return "day" if days == 1 else f"{days} days"
+    if value % 60 == 0:
+        hours = value // 60
+        return "hour" if hours == 1 else f"{hours} hours"
+    return f"{value} minutes"
+
+
 def handle_comment(ctx: AppContext, ig_user_id: str, comment: dict) -> None:
     """Called for every "comments" webhook event. DMs the commenter if a rule matches."""
     comment_id = str(comment.get("id") or "")
     commenter = comment.get("from") or {}
+    commenter_id = str(commenter.get("id") or "")
     media_id = (comment.get("media") or {}).get("id")
     text = comment.get("text") or ""
     if not comment_id:
         return
     # Ignore the creator's own comments, including the public "check your DMs" replies we post
-    if str(commenter.get("id")) == ig_user_id:
+    if commenter_id == ig_user_id:
         return
 
     with ctx.sessions() as db:
@@ -136,8 +193,16 @@ def handle_comment(ctx: AppContext, ig_user_id: str, comment: dict) -> None:
             comment_id=comment_id,
             media_id=media_id,
             username=username,
+            sender_id=commenter_id or None,
             comment_text=text[:2000],
         )
+        reason = held_back(db, account, rule, commenter_id, username, text)
+        if reason:
+            activity.status = "skipped"
+            activity.error = reason
+            db.add(activity)
+            db.commit()
+            return
         try:
             token = ctx.cipher.decrypt(account.access_token_encrypted)
             ctx.ig.send_private_reply(token, ig_user_id, comment_id, render_message(rule.dm_message, username))
@@ -158,8 +223,23 @@ def handle_comment(ctx: AppContext, ig_user_id: str, comment: dict) -> None:
         db.commit()
 
 
+def message_source(message: dict) -> str:
+    """"story" for a reply to one of your stories, "mention" when someone mentions you in
+    their story, otherwise "dm". All three arrive as "messages" webhook events."""
+    if (message.get("reply_to") or {}).get("story"):
+        return "story"
+    for attachment in message.get("attachments") or []:
+        if isinstance(attachment, dict) and attachment.get("type") == "story_mention":
+            return "mention"
+    return "dm"
+
+
+MENTION_TEXT = "Mentioned you in their story"
+
+
 def handle_message(ctx: AppContext, ig_user_id: str, event: dict) -> None:
-    """Called for every "messages" webhook event. Replies if a DM rule matches."""
+    """Called for every "messages" webhook event: DMs, story replies and story mentions.
+    Replies if an automation listening there matches."""
     message = event.get("message") or {}
     message_id = str(message.get("mid") or "")
     sender_id = str((event.get("sender") or {}).get("id") or "")
@@ -172,34 +252,26 @@ def handle_message(ctx: AppContext, ig_user_id: str, event: dict) -> None:
         return
     if not message_id or not sender_id:
         return  # read receipts, delivery reports and reactions carry no message
-    if not text:
-        return  # stickers, photos and story replies have no text to match a keyword on
+    source = message_source(message)
+    if source != "mention" and not text:
+        return  # stickers and photos have no text to match a keyword on
 
     with ctx.sessions() as db:
         account = db.get(Account, ig_user_id)
         if account is None:
             return
         rules = db.scalars(select(Rule).where(Rule.ig_user_id == ig_user_id)).all()
-        rule = find_matching_rule(rules, None, text, source="dm")
+        rule = find_matching_rule(rules, None, text, source=source)
+        if rule is None and source == "story":
+            # A story reply lands in the DM inbox, so DM automations answer it when no
+            # story automation does (as they did before story automations existed).
+            rule = find_matching_rule(rules, None, text, source="dm")
         if rule is None:
             return
         if allowance(db, account).stopped:
             # Past the monthly limit and its grace replies. Nothing is claimed, so
             # nothing is recorded as answered; the dashboard shows the meter as full.
             log.info("Monthly reply limit reached for %s", ig_user_id)
-            return
-
-        recent = db.scalar(
-            select(func.count())
-            .select_from(Activity)
-            .where(
-                Activity.ig_user_id == ig_user_id,
-                Activity.sender_id == sender_id,
-                Activity.created_at >= utcnow() - timedelta(hours=1),
-            )
-        )
-        if (recent or 0) >= DM_REPLIES_PER_SENDER_PER_HOUR:
-            log.info("Not replying to %s again: hourly limit reached", sender_id)
             return
 
         # Meta can deliver the same event more than once; the primary key makes sure we reply once
@@ -214,21 +286,26 @@ def handle_message(ctx: AppContext, ig_user_id: str, event: dict) -> None:
             ig_user_id=ig_user_id,
             rule_id=rule.id,
             rule_name=rule.name,
-            source="dm",
+            source=source,
             comment_id="",  # there is no comment; the message id is kept separately
             message_id=message_id,
             sender_id=sender_id,
-            comment_text=text[:2000],
+            comment_text=(text or MENTION_TEXT)[:2000],
         )
         try:
             token = ctx.cipher.decrypt(account.access_token_encrypted)
             # The webhook only carries the sender's ID, so {username} needs a lookup
             username = ctx.ig.get_sender_username(token, sender_id)
             activity.username = username
-            ctx.ig.send_direct_message(token, ig_user_id, sender_id, render_message(rule.dm_message, username))
-            activity.status = "sent"
-            db.execute(update(Rule).where(Rule.id == rule.id).values(sent_count=Rule.sent_count + 1))
-            mark_referral_qualified(db, account)
+            reason = held_back(db, account, rule, sender_id, username, text)
+            if reason:
+                activity.status = "skipped"
+                activity.error = reason
+            else:
+                ctx.ig.send_direct_message(token, ig_user_id, sender_id, render_message(rule.dm_message, username))
+                activity.status = "sent"
+                db.execute(update(Rule).where(Rule.id == rule.id).values(sent_count=Rule.sent_count + 1))
+                mark_referral_qualified(db, account)
         except (InstagramError, ValueError) as exc:
             log.warning("DM reply to %s failed: %s", sender_id, exc)
             activity.status = "failed"

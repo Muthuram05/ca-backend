@@ -259,7 +259,7 @@ def test_a_dm_rule_cannot_have_a_public_reply(logged_in):
         json={"keywords": "price", "dm_message": "499", "applies_to": "dms", "public_reply": "Check DMs"},
     )
     assert res.status_code == 422
-    assert "no comment to reply to publicly" in res.text
+    assert "Only comments can get a public reply" in res.text
 
 
 def test_rules_default_to_comments_only(logged_in):

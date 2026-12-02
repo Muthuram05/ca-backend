@@ -39,8 +39,14 @@ ADDED_COLUMNS: dict[str, dict[str, str]] = {
         "subscribed_fields": "VARCHAR(255) NOT NULL DEFAULT ''",
         "token_invalid": "BOOLEAN NOT NULL DEFAULT false",
         "user_id": "VARCHAR(36) REFERENCES users(id) ON DELETE SET NULL",
+        "reply_cooldown_minutes": "INTEGER NOT NULL DEFAULT 0",
+        "blocked_words": "JSON NOT NULL DEFAULT '[]'",
+        "blocked_users": "JSON NOT NULL DEFAULT '[]'",
     },
-    "rules": {"applies_to": "VARCHAR(16) NOT NULL DEFAULT 'comments'"},
+    "rules": {
+        "applies_to": "VARCHAR(16) NOT NULL DEFAULT 'comments'",
+        "once_per_person": "BOOLEAN NOT NULL DEFAULT false",
+    },
     "activity": {
         "source": "VARCHAR(8) NOT NULL DEFAULT 'comment'",
         "message_id": "VARCHAR(255)",

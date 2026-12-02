@@ -150,7 +150,7 @@ def test_public_reply_failure_still_counts_dm(logged_in, ig_mock, ctx, dm_route)
 
 
 def test_one_event_with_many_comments(logged_in, ctx, dm_route):
-    make_rule(logged_in)
+    make_rule(logged_in, once_per_person=False)
     data = payload()
     data["entry"][0]["changes"] += payload(comment_id="c2", username="fan2")["entry"][0]["changes"]
     post_event(logged_in, data)
@@ -269,7 +269,7 @@ def test_a_comment_rule_does_not_answer_dms(logged_in, dm_route, sender_route):
 
 
 def test_a_both_rule_answers_comments_and_dms(logged_in, dm_route, sender_route):
-    make_rule(logged_in, keywords="link", applies_to="both")
+    make_rule(logged_in, keywords="link", applies_to="both", once_per_person=False)
     post_event(logged_in, payload())
     post_event(logged_in, dm_payload(text="LINK!"))
     assert dm_route.call_count == 2
@@ -283,7 +283,7 @@ def test_a_dm_without_text_is_ignored(logged_in, dm_route, sender_route):
 
 
 def test_one_sender_is_capped_per_hour(logged_in, dm_route, sender_route):
-    make_rule(logged_in, keywords="price", applies_to="dms")
+    make_rule(logged_in, keywords="price", applies_to="dms", once_per_person=False)
     for i in range(5):
         post_event(logged_in, dm_payload(mid=f"m{i}"))
     assert dm_route.call_count == 3

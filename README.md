@@ -15,7 +15,13 @@ What this service does:
   answer saved per person, and invite links worth +500 a month to both shops (up to +2,000) once the
   invited shop sends its first real reply, for as long as it stays connected.
 - **Automations API**: create, update, pause and delete automations, plus a dry-run "what would this send"
-  endpoint. Each automation listens on comments, on DMs, or on both.
+  endpoint. Each automation listens on comments, on DMs, on both, on replies to your stories, or on
+  mentions in other people's stories (all of which arrive on the `messages` webhook field).
+- **Spam control**: each automation can answer a person once (`once_per_person`, on for new ones);
+  per account, a cooldown before anyone is answered again, blocked words and blocked usernames
+  (`PUT /api/account/safety`); and never more than 3 replies to one person an hour. What it holds
+  back is logged as `skipped` with the reason, and doesn't count towards the monthly replies.
+- **Likes can't trigger anything**: Instagram sends apps no event when someone likes a post.
 - **Webhook** `/webhook`: verifies Meta's signature, then answers each matching comment **exactly once**
   using Instagram's Private Replies API (with an optional public reply), and each matching DM exactly once
   in the thread it arrived in. Our own outgoing DMs come back as echoes and are dropped, or the automation
@@ -29,6 +35,11 @@ Follower comments "link pls"  →  Instagram  →  POST /webhook (signed)
 
 Follower DMs "how much?"       →  Instagram  →  POST /webhook (signed)
    → drop echoes → match a DM automation → claim message in DB → reply in the thread → activity log
+
+Follower replies to a story     →  same as a DM, but story automations go first (then DM ones)
+Follower mentions you in a story →  answered by a story-mention automation (no keywords to match)
+
+Every match passes spam control (blocked, once per person, cooldown, hourly cap) before sending.
 ```
 
 ## Stack
@@ -131,8 +142,8 @@ pytest                                                                          
 TEST_DATABASE_URL=postgresql://postgres:postgres@localhost:5432/reeldm_test pytest     # real Postgres
 ```
 
-86 tests cover login, the API, webhook-to-DM for both comments and DMs, de-duplication, echo loops,
-per-sender rate limiting, matching (including Tamil and Hindi keywords), encryption, signatures, the
+The tests cover login, the API, webhook-to-DM for comments, DMs, story replies and mentions,
+de-duplication, echo loops, spam control (once per person, cooldown, blocked words and users, hourly cap), matching (including Tamil and Hindi keywords), encryption, signatures, the
 column upgrade, maintenance jobs and static serving. CI runs both databases on every push.
 `tests/e2e_server.py` runs the app with a fake Instagram for ca-frontend's Playwright tests.
 

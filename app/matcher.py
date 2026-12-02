@@ -47,14 +47,26 @@ def rule_matches_text(rule: RuleLike, comment_text: str | None) -> bool:
     return any(f" {kw} " in padded for kw in rule.keywords)
 
 
+# Where an event came from, and which automations listen there. Activity.source holds
+# these, so they stay within 8 characters.
+#   comment: a comment on a reel or post     dm: a direct message
+#   story:   a reply to one of your stories  mention: someone mentioned you in their story
+LISTENERS = {
+    "comment": ("comments", "both"),
+    "dm": ("dms", "both"),
+    "story": ("story_replies",),
+    "mention": ("story_mentions",),
+}
+
+
 def rule_applies_to(rule: RuleLike, source: str) -> bool:
-    """Comments and DMs are separate inboxes, so a rule has to opt in to each.
+    """Each inbox is separate, so a rule has to opt in to it.
 
     Rules created before DM automation existed carry no setting; they stay on comments,
     which is the only thing they were ever written for.
     """
     applies = getattr(rule, "applies_to", None) or "comments"
-    return applies == "both" or applies == ("dms" if source == "dm" else "comments")
+    return applies in LISTENERS.get(source, ())
 
 
 def find_matching_rule(
@@ -75,6 +87,20 @@ def find_matching_rule(
     ]
     candidates.sort(key=lambda r: (r.media_id is None, str(r.created_at)))
     return candidates[0] if candidates else None
+
+
+def contains_blocked_word(text: str | None, blocked_words: Iterable[str]) -> str | None:
+    """The first blocked word or phrase in the text (whole words, same normalising as keywords)."""
+    padded = f" {normalize(text)} "
+    for word in blocked_words or []:
+        word = normalize(word)
+        if word and f" {word} " in padded:
+            return word
+    return None
+
+
+def clean_username(value: str | None) -> str:
+    return (value or "").strip().lstrip("@").casefold()
 
 
 def render_message(template: str, username: str | None) -> str:

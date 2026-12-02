@@ -8,7 +8,7 @@ from sqlalchemy.orm import Session
 
 from ..deps import current_account, current_user, get_ctx, get_db, user_account
 from ..instagram import InstagramError
-from ..matcher import parse_keywords, preview
+from ..matcher import clean_username, parse_keywords, preview
 from ..models import Account, Activity, PlanInterest, Rule, User, as_utc, utcnow
 from ..plan import ACTIVE_AUTOMATIONS, active_automations, replies_this_month, usage
 from ..security import analytics_id
@@ -26,17 +26,27 @@ router = APIRouter(prefix="/api")
 # ---------- Schemas ----------
 
 
+ANY_NAME = {
+    "comments": "Any comment",
+    "dms": "Any DM",
+    "both": "Any comment or DM",
+    "story_replies": "Any story reply",
+    "story_mentions": "Story mentions",
+}
+
+
 class RuleIn(BaseModel):
     name: str = Field("", max_length=80)
     media_id: str | None = Field(None, max_length=64)
     media_label: str | None = Field(None, max_length=160)
     media_thumbnail_url: str | None = Field(None, max_length=2000)
     match_type: Literal["contains", "exact", "any"] = "contains"
-    applies_to: Literal["comments", "dms", "both"] = "comments"
+    applies_to: Literal["comments", "dms", "both", "story_replies", "story_mentions"] = "comments"
     keywords: list[str] | str = []
     dm_message: str = Field(..., max_length=1000)
     public_reply: str | None = Field(None, max_length=300)
     enabled: bool = True
+    once_per_person: bool = True
 
     @field_validator("keywords", mode="after")
     @classmethod
@@ -50,6 +60,10 @@ class RuleIn(BaseModel):
 
     @model_validator(mode="after")
     def _check(self):
+        if self.applies_to == "story_mentions":
+            # A mention carries no words to match: every mention is answered
+            self.match_type = "any"
+            self.keywords = []
         if self.match_type != "any" and not self.keywords:
             raise ValueError("Add at least one keyword")
         if not self.dm_message:
@@ -58,11 +72,11 @@ class RuleIn(BaseModel):
         # A DM arrives in the inbox, not under a reel, so a rule that answers DMs and is
         # also pinned to one reel could never fire on them. Say so instead of half-working.
         if self.applies_to != "comments" and self.media_id:
-            raise ValueError("A rule that answers DMs can't be limited to one reel")
-        if self.applies_to == "dms" and self.public_reply:
-            raise ValueError("There is no comment to reply to publicly on a DM rule")
+            raise ValueError("Only an automation on comments can be limited to one reel")
+        if self.applies_to not in ("comments", "both") and self.public_reply:
+            raise ValueError("Only comments can get a public reply")
         self.public_reply = self.public_reply or None
-        self.name = self.name or (", ".join(self.keywords) if self.keywords else "Any comment")[:80]
+        self.name = self.name or (", ".join(self.keywords) if self.keywords else ANY_NAME[self.applies_to])[:80]
         return self
 
 
@@ -78,10 +92,60 @@ class RuleOut(BaseModel):
     dm_message: str
     public_reply: str | None
     enabled: bool
+    once_per_person: bool
     sent_count: int
     created_at: datetime
 
     model_config = {"from_attributes": True}
+
+
+COOLDOWNS = (0, 10, 60, 1440, 10080)
+
+
+class SafetyIn(BaseModel):
+    """Spam control for the whole account."""
+
+    reply_cooldown_minutes: int = 0
+    blocked_words: list[str] | str = []
+    blocked_users: list[str] | str = []
+
+    @field_validator("reply_cooldown_minutes")
+    @classmethod
+    def _cooldown(cls, value):
+        if value not in COOLDOWNS:
+            raise ValueError(f"Pick one of {', '.join(map(str, COOLDOWNS))} minutes")
+        return value
+
+    @field_validator("blocked_words", mode="after")
+    @classmethod
+    def _words(cls, value):
+        words = parse_keywords(value)
+        if len(words) > 200:
+            raise ValueError("Up to 200 blocked words")
+        return words
+
+    @field_validator("blocked_users", mode="after")
+    @classmethod
+    def _users(cls, value):
+        items = value.replace(chr(10), ",").split(",") if isinstance(value, str) else value
+        seen: dict[str, None] = {}
+        for item in items:
+            name = clean_username(item)
+            if name:
+                if len(name) > 30 or not all(c.isalnum() or c in "._" for c in name):
+                    raise ValueError(f"@{name} isn't an Instagram username")
+                seen.setdefault(name, None)
+        if len(seen) > 200:
+            raise ValueError("Up to 200 blocked usernames")
+        return list(seen)
+
+
+def _safety(account: Account) -> dict:
+    return {
+        "reply_cooldown_minutes": account.reply_cooldown_minutes or 0,
+        "blocked_words": list(account.blocked_words or []),
+        "blocked_users": list(account.blocked_users or []),
+    }
 
 
 class EnabledIn(BaseModel):
@@ -97,11 +161,11 @@ class TestCommentIn(BaseModel):
     text: str = Field(..., max_length=2200)
     media_id: str | None = None
     username: str | None = Field("your_follower", max_length=64)
-    source: Literal["comment", "dm"] = "comment"
+    source: Literal["comment", "dm", "story", "mention"] = "comment"
 
     @model_validator(mode="after")
     def _no_media_on_dms(self):
-        if self.source == "dm":
+        if self.source != "comment":
             self.media_id = None
         return self
 
@@ -141,6 +205,7 @@ def _me(db: Session, account: Account, secret: str = "", base_url: str = "") -> 
         "token_invalid": account.token_invalid,
         "stats": account_stats(db, account.ig_user_id),
         "plan": usage(db, account, base_url),
+        "safety": _safety(account),
     }
 
 
@@ -175,6 +240,21 @@ def resubscribe(
 ):
     resubscribe_webhooks(ctx, account.ig_user_id)
     db.refresh(account)
+    return _me(db, account, ctx.settings.session_secret, ctx.settings.base_url)
+
+
+@router.put("/account/safety")
+def update_safety(
+    body: SafetyIn,
+    db: Session = Depends(get_db),
+    account: Account = Depends(current_account),
+    ctx: AppContext = Depends(get_ctx),
+):
+    """Spam control for every automation: a cooldown per person, blocked words and users."""
+    account.reply_cooldown_minutes = body.reply_cooldown_minutes
+    account.blocked_words = body.blocked_words
+    account.blocked_users = body.blocked_users
+    db.commit()
     return _me(db, account, ctx.settings.session_secret, ctx.settings.base_url)
 
 

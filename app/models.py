@@ -96,6 +96,13 @@ class Account(Base):
     connected_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
 
+    # Spam control, for every automation on this account. After answering someone, wait
+    # this long before any automation answers them again (0 = only the hourly limit).
+    reply_cooldown_minutes: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    # Never answer messages containing these words, or these @usernames.
+    blocked_words: Mapped[list[str]] = mapped_column(JSON, default=list)
+    blocked_users: Mapped[list[str]] = mapped_column(JSON, default=list)
+
 
 class Rule(Base):
     __tablename__ = "rules"
@@ -110,13 +117,17 @@ class Rule(Base):
     media_label: Mapped[str | None] = mapped_column(String(160))
     media_thumbnail_url: Mapped[str | None] = mapped_column(Text)
     match_type: Mapped[str] = mapped_column(String(16), default="contains")
-    # Which inbox this rule listens on: "comments", "dms" or "both". Rules made before
-    # DM automation existed have no value, so the default keeps them comment-only.
+    # Which inbox this rule listens on: "comments", "dms", "both", "story_replies" or
+    # "story_mentions". Rules made before DM automation existed have no value, so the
+    # default keeps them comment-only.
     applies_to: Mapped[str] = mapped_column(String(16), default="comments", server_default="comments")
     keywords: Mapped[list[str]] = mapped_column(JSON, default=list)
     dm_message: Mapped[str] = mapped_column(Text)
     public_reply: Mapped[str | None] = mapped_column(Text)
     enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+    # Answer each person once with this automation, however often they comment "link".
+    # Rules from before this existed keep their old behaviour (off).
+    once_per_person: Mapped[bool] = mapped_column(Boolean, default=True, server_default=text("false"))
     sent_count: Mapped[int] = mapped_column(Integer, default=0)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
@@ -155,11 +166,13 @@ class Activity(Base):
     media_id: Mapped[str | None] = mapped_column(String(64))
     username: Mapped[str | None] = mapped_column(String(64))
     comment_text: Mapped[str | None] = mapped_column(Text)
-    # "comment" or "dm". For a DM there is no comment, so comment_id is blank and the
-    # message id goes in message_id instead.
+    # "comment", "dm", "story" (a reply to a story) or "mention" (a story mention). Only a
+    # comment has a comment_id; the others keep the message id in message_id instead.
     source: Mapped[str] = mapped_column(String(8), default="comment", server_default="comment")
     message_id: Mapped[str | None] = mapped_column(String(255))
     sender_id: Mapped[str | None] = mapped_column(String(64))
-    status: Mapped[str] = mapped_column(String(16))  # "sent" | "failed"
+    # "sent" | "failed" | "skipped" (spam control held it back; error says why).
+    # Only "sent" counts towards the monthly replies.
+    status: Mapped[str] = mapped_column(String(16))
     error: Mapped[str | None] = mapped_column(Text)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
