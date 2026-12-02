@@ -14,14 +14,69 @@ class RuleLike(Protocol):
     created_at: object
 
 
-def normalize(text: str | None) -> str:
-    """Lowercase, drop punctuation/emoji, collapse spaces.
+# Characters that change how a word is typed but not which word it is, in the six
+# languages. Without this the same word, typed on two keyboards, would not match.
+_SAME_WORD = str.maketrans({
+    "\u200c": None,  # zero-width non-joiner: shapes Malayalam/Hindi letters, splits nothing
+    "\u200d": None,  # zero-width joiner: old-style Malayalam chillu letters (ന് + ZWJ)
+    "\u00ad": None,  # soft hyphen
+    "\u093c": None,  # Devanagari nukta: क़ीमत and कीमत are one word to the people typing it
+    "\u0901": "\u0902",  # chandrabindu ँ is often typed as anusvara ं: कहाँ / कहां
+    # Malayalam atomic chillu letters, written the old way (consonant + virama)
+    "\u0d7a": "\u0d23\u0d4d",
+    "\u0d7b": "\u0d28\u0d4d",
+    "\u0d7c": "\u0d30\u0d4d",
+    "\u0d7d": "\u0d32\u0d4d",
+    "\u0d7e": "\u0d33\u0d4d",
+    "\u0d7f": "\u0d15\u0d4d",
+})
 
-    Letters and combining marks are kept so keywords in Tamil, Hindi etc. work.
+
+def normalize(text: str | None) -> str:
+    """Lowercase, drop punctuation/emoji, collapse spaces, and fold spelling variants.
+
+    Letters and combining marks are kept so keywords in Tamil, Hindi etc. work; invisible
+    joiners, the nukta and similar variants are folded so one word always looks the same.
     """
-    text = unicodedata.normalize("NFKC", text or "").casefold()
+    text = unicodedata.normalize("NFKC", text or "").translate(_SAME_WORD).casefold()
     chars = [c if unicodedata.category(c)[0] in "LMN" else " " for c in text]
     return " ".join("".join(chars).split())
+
+
+# Tamil, Telugu, Kannada and Malayalam glue endings onto a word: விலை (price) is also
+# விலையை, விலைக்கு, விலைஎன்ன. In these scripts a keyword also matches a word that
+# starts with it, as long as the next letter starts a new syllable. If a vowel sign
+# follows instead, the keyword's last syllable has changed and it is another word:
+# വില (price) must not catch വിലാസം (address).
+_ENDINGS_SCRIPTS = ((0x0B80, 0x0BFF), (0x0C00, 0x0C7F), (0x0C80, 0x0CFF), (0x0D00, 0x0D7F))
+
+
+def _takes_endings(word: str) -> bool:
+    if not word or not any(lo <= ord(word[-1]) <= hi for lo, hi in _ENDINGS_SCRIPTS):
+        return False
+    # At least two letters, so a one-syllable keyword can't swallow half the language
+    return sum(1 for c in word if unicodedata.category(c) == "Lo") >= 2
+
+
+def word_matches(word: str, keyword: str) -> bool:
+    if word == keyword:
+        return True
+    return (
+        word.startswith(keyword)
+        and _takes_endings(keyword)
+        and unicodedata.category(word[len(keyword)])[0] != "M"
+    )
+
+
+def phrase_in(text: str, phrase: str) -> bool:
+    """Is the (normalized) phrase in the (normalized) text, as whole words?"""
+    words, keys = text.split(), phrase.split()
+    if not keys:
+        return False
+    return any(
+        all(word_matches(words[i + j], keys[j]) for j in range(len(keys)))
+        for i in range(len(words) - len(keys) + 1)
+    )
 
 
 def parse_keywords(value: str | Iterable[str] | None) -> list[str]:
@@ -40,11 +95,12 @@ def rule_matches_text(rule: RuleLike, comment_text: str | None) -> bool:
     text = normalize(comment_text)
     if not text:
         return False
+    # Normalized again here, so keywords saved before a normalizing rule existed still match
+    keywords = [normalize(kw) for kw in rule.keywords]
     if rule.match_type == "exact":
-        return text in rule.keywords
+        return text in keywords
     # "contains": whole words only, so "link" matches "LINK pls!" but not "linkedin"
-    padded = f" {text} "
-    return any(f" {kw} " in padded for kw in rule.keywords)
+    return any(phrase_in(text, kw) for kw in keywords)
 
 
 # Where an event came from, and which automations listen there. Activity.source holds
@@ -91,10 +147,10 @@ def find_matching_rule(
 
 def contains_blocked_word(text: str | None, blocked_words: Iterable[str]) -> str | None:
     """The first blocked word or phrase in the text (whole words, same normalising as keywords)."""
-    padded = f" {normalize(text)} "
+    normalized = normalize(text)
     for word in blocked_words or []:
         word = normalize(word)
-        if word and f" {word} " in padded:
+        if word and phrase_in(normalized, word):
             return word
     return None
 
