@@ -108,11 +108,22 @@ def test_skipped_replies_do_not_use_the_monthly_allowance(logged_in, dm_route):
     assert logged_in.get("/api/me").json()["plan"]["replies_used"] == 1
 
 
+MODERATION_OFF = {
+    "moderation_words": [],
+    "moderation_action": "hide",
+    "hide_links": False,
+    "hide_mention_spam": False,
+    "hide_repeats": False,
+    "hide_blocked_users": False,
+}
+
+
 def test_safety_settings_round_trip(logged_in):
     assert logged_in.get("/api/me").json()["safety"] == {
         "reply_cooldown_minutes": 0,
         "blocked_words": [],
         "blocked_users": [],
+        **MODERATION_OFF,
     }
     res = logged_in.put(
         "/api/account/safety",
@@ -123,9 +134,16 @@ def test_safety_settings_round_trip(logged_in):
         "reply_cooldown_minutes": 60,
         "blocked_words": ["scam", "free money"],
         "blocked_users": ["spammer.1", "bot_two"],
+        **MODERATION_OFF,
     }
     assert logged_in.put("/api/account/safety", json={"reply_cooldown_minutes": 7}).status_code == 422
     assert logged_in.put("/api/account/safety", json={"blocked_users": "not a name!"}).status_code == 422
+
+
+def test_saving_part_of_the_settings_keeps_the_rest(logged_in):
+    logged_in.put("/api/account/safety", json={"hide_links": True, "blocked_words": "scam"})
+    got = logged_in.put("/api/account/safety", json={"reply_cooldown_minutes": 10}).json()["safety"]
+    assert got["hide_links"] is True and got["blocked_words"] == ["scam"] and got["reply_cooldown_minutes"] == 10
 
 
 def test_blocked_words_and_users_are_skipped(logged_in, ctx, dm_route):

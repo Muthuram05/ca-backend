@@ -103,6 +103,16 @@ class Account(Base):
     blocked_words: Mapped[list[str]] = mapped_column(JSON, default=list)
     blocked_users: Mapped[list[str]] = mapped_column(JSON, default=list)
 
+    # Comment moderation: hide (or delete) comments on this account's posts that contain
+    # these words, links or phone numbers, tag 3+ accounts, repeat themselves, or come
+    # from a blocked account. All off until switched on.
+    moderation_words: Mapped[list[str]] = mapped_column(JSON, default=list)
+    moderation_action: Mapped[str] = mapped_column(String(8), default="hide", server_default="hide")
+    hide_links: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"))
+    hide_mention_spam: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"))
+    hide_repeats: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"))
+    hide_blocked_users: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"))
+
 
 class Rule(Base):
     __tablename__ = "rules"
@@ -143,6 +153,19 @@ class ProcessedComment(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, index=True)
 
 
+class RecentComment(Base):
+    """Who said what lately, to spot the same comment posted again. Kept two days."""
+
+    __tablename__ = "recent_comments"
+    __table_args__ = (Index("ix_recent_comments_who", "ig_user_id", "commenter_id", "text_key"),)
+
+    comment_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    ig_user_id: Mapped[str] = mapped_column(String(64))
+    commenter_id: Mapped[str] = mapped_column(String(64))
+    text_key: Mapped[str] = mapped_column(String(40))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, index=True)
+
+
 class ProcessedMessage(Base):
     """One row per DM we've answered. Same trick as ProcessedComment: the primary key
     makes "reply to each message once" atomic even when Meta redelivers the event."""
@@ -171,8 +194,9 @@ class Activity(Base):
     source: Mapped[str] = mapped_column(String(8), default="comment", server_default="comment")
     message_id: Mapped[str | None] = mapped_column(String(255))
     sender_id: Mapped[str | None] = mapped_column(String(64))
-    # "sent" | "failed" | "skipped" (spam control held it back; error says why).
-    # Only "sent" counts towards the monthly replies.
+    # "sent" | "failed" | "skipped" (spam control held it back; error says why), or for a
+    # moderated comment "hidden" | "deleted" | "unhidden". Only "sent" counts towards the
+    # monthly replies.
     status: Mapped[str] = mapped_column(String(16))
     error: Mapped[str | None] = mapped_column(Text)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)

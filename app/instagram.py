@@ -268,6 +268,18 @@ class InstagramClient:
             return None
         return body.get("username") or None
 
+    def hide_comment(self, token: str, comment_id: str, hide: bool = True) -> dict:
+        """Hide a comment on the account's own post (the commenter still sees it), or unhide it."""
+        return self._request(
+            "POST",
+            f"{self.graph}/{comment_id}",
+            params={"hide": "true" if hide else "false", "access_token": token},
+        )
+
+    def delete_comment(self, token: str, comment_id: str) -> dict:
+        """Delete a comment on the account's own post, for everyone. Can't be undone."""
+        return self._request("DELETE", f"{self.graph}/{comment_id}", params={"access_token": token})
+
     def reply_to_comment(self, token: str, comment_id: str, text: str) -> dict:
         """Public reply under the comment, e.g. "Check your DMs!"."""
         return self._request(

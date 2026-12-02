@@ -15,6 +15,8 @@ class FakeInstagram:
         self.sent_dms: list[dict] = []
         self.sent_messages: list[dict] = []
         self.public_replies: list[dict] = []
+        self.hidden: dict[str, bool] = {}
+        self.deleted: list[str] = []
         self.media = [
             {
                 "id": f"reel{i}",
@@ -54,6 +56,14 @@ class FakeInstagram:
     def send_private_reply(self, token: str, ig_user_id: str, comment_id: str, text: str) -> dict:
         self.sent_dms.append({"comment_id": comment_id, "text": text})
         return {"message_id": f"m-{comment_id}"}
+
+    def hide_comment(self, token: str, comment_id: str, hide: bool = True) -> dict:
+        self.hidden[comment_id] = hide
+        return {"success": True}
+
+    def delete_comment(self, token: str, comment_id: str) -> dict:
+        self.deleted.append(comment_id)
+        return {"success": True}
 
     def reply_to_comment(self, token: str, comment_id: str, text: str) -> dict:
         self.public_replies.append({"comment_id": comment_id, "text": text})

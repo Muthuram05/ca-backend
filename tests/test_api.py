@@ -124,7 +124,7 @@ def test_activity_newest_first_and_stats(logged_in, ctx):
 
     items = logged_in.get("/api/activity").json()
     assert [a["comment_id"] for a in items] == ["c2", "c1", "c0"]
-    assert logged_in.get("/api/me").json()["stats"] == {"total_sent": 2, "sent_7d": 2, "failed_7d": 1}
+    assert logged_in.get("/api/me").json()["stats"] == {"total_sent": 2, "sent_7d": 2, "failed_7d": 1, "moderated_7d": 0}
 
 
 def test_resubscribe(client, ig_mock):

@@ -18,6 +18,7 @@ from ..services import (
     delete_account_data,
     delete_user_data,
     resubscribe_webhooks,
+    unhide_comment,
 )
 
 router = APIRouter(prefix="/api")
@@ -103,11 +104,17 @@ COOLDOWNS = (0, 10, 60, 1440, 10080)
 
 
 class SafetyIn(BaseModel):
-    """Spam control for the whole account."""
+    """Spam control for the whole account: replies, and comment moderation."""
 
     reply_cooldown_minutes: int = 0
     blocked_words: list[str] | str = []
     blocked_users: list[str] | str = []
+    moderation_words: list[str] | str = []
+    moderation_action: Literal["hide", "delete"] = "hide"
+    hide_links: bool = False
+    hide_mention_spam: bool = False
+    hide_repeats: bool = False
+    hide_blocked_users: bool = False
 
     @field_validator("reply_cooldown_minutes")
     @classmethod
@@ -116,12 +123,12 @@ class SafetyIn(BaseModel):
             raise ValueError(f"Pick one of {', '.join(map(str, COOLDOWNS))} minutes")
         return value
 
-    @field_validator("blocked_words", mode="after")
+    @field_validator("blocked_words", "moderation_words", mode="after")
     @classmethod
     def _words(cls, value):
         words = parse_keywords(value)
         if len(words) > 200:
-            raise ValueError("Up to 200 blocked words")
+            raise ValueError("Up to 200 words")
         return words
 
     @field_validator("blocked_users", mode="after")
@@ -145,6 +152,12 @@ def _safety(account: Account) -> dict:
         "reply_cooldown_minutes": account.reply_cooldown_minutes or 0,
         "blocked_words": list(account.blocked_words or []),
         "blocked_users": list(account.blocked_users or []),
+        "moderation_words": list(account.moderation_words or []),
+        "moderation_action": account.moderation_action or "hide",
+        "hide_links": bool(account.hide_links),
+        "hide_mention_spam": bool(account.hide_mention_spam),
+        "hide_repeats": bool(account.hide_repeats),
+        "hide_blocked_users": bool(account.hide_blocked_users),
     }
 
 
@@ -251,9 +264,9 @@ def update_safety(
     ctx: AppContext = Depends(get_ctx),
 ):
     """Spam control for every automation: a cooldown per person, blocked words and users."""
-    account.reply_cooldown_minutes = body.reply_cooldown_minutes
-    account.blocked_words = body.blocked_words
-    account.blocked_users = body.blocked_users
+    # Only what was sent: saving the reply settings leaves moderation as it was, and back
+    for field, value in body.model_dump(exclude_unset=True).items():
+        setattr(account, field, value)
     db.commit()
     return _me(db, account, ctx.settings.session_secret, ctx.settings.base_url)
 
@@ -383,6 +396,18 @@ def test_comment(body: TestCommentIn, db: Session = Depends(get_db), account: Ac
 
 
 # ---------- Activity ----------
+
+
+@router.post("/activity/{activity_id}/unhide", response_model=ActivityOut)
+def unhide(activity_id: int, account: Account = Depends(current_account), ctx: AppContext = Depends(get_ctx)):
+    """Show a comment that moderation hid, again."""
+    try:
+        entry = unhide_comment(ctx, account.ig_user_id, activity_id)
+    except InstagramError as exc:
+        raise HTTPException(status_code=502, detail=f"Instagram didn't unhide it: {exc}") from exc
+    if entry is None:
+        raise HTTPException(status_code=404, detail="No hidden comment with that id")
+    return entry
 
 
 @router.get("/activity", response_model=list[ActivityOut])

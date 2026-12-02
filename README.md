@@ -21,6 +21,13 @@ What this service does:
   per account, a cooldown before anyone is answered again, blocked words and blocked usernames
   (`PUT /api/account/safety`); and never more than 3 replies to one person an hour. What it holds
   back is logged as `skipped` with the reason, and doesn't count towards the monthly replies.
+- **Comment moderation** (`app/moderation.py`): per account, hide or delete new comments on the
+  account's posts that contain chosen words (matched like keywords), links or phone numbers, tag 3+
+  accounts, repeat the same text from the same person within 24 hours (`recent_comments`, kept two
+  days), or come from a blocked username. All off by default; hide is the default action. Runs before
+  any automation, so a removed comment is never answered. Logged as `hidden` / `deleted` with the
+  reason; `POST /api/activity/{id}/unhide` shows a hidden one again. Uses `instagram_manage_comments`,
+  which the app already has. Instagram offers no API to block, restrict or report an account.
 - **Likes can't trigger anything**: Instagram sends apps no event when someone likes a post.
 - **Webhook** `/webhook`: verifies Meta's signature, then answers each matching comment **exactly once**
   using Instagram's Private Replies API (with an optional public reply), and each matching DM exactly once
@@ -39,7 +46,8 @@ Follower DMs "how much?"       →  Instagram  →  POST /webhook (signed)
 Follower replies to a story     →  same as a DM, but story automations go first (then DM ones)
 Follower mentions you in a story →  answered by a story-mention automation (no keywords to match)
 
-Every match passes spam control (blocked, once per person, cooldown, hourly cap) before sending.
+Every comment first passes comment moderation (hide/delete spam), then every match passes spam
+control (blocked, once per person, cooldown, hourly cap) before sending.
 ```
 
 ## Stack

@@ -42,6 +42,12 @@ ADDED_COLUMNS: dict[str, dict[str, str]] = {
         "reply_cooldown_minutes": "INTEGER NOT NULL DEFAULT 0",
         "blocked_words": "JSON NOT NULL DEFAULT '[]'",
         "blocked_users": "JSON NOT NULL DEFAULT '[]'",
+        "moderation_words": "JSON NOT NULL DEFAULT '[]'",
+        "moderation_action": "VARCHAR(8) NOT NULL DEFAULT 'hide'",
+        "hide_links": "BOOLEAN NOT NULL DEFAULT false",
+        "hide_mention_spam": "BOOLEAN NOT NULL DEFAULT false",
+        "hide_repeats": "BOOLEAN NOT NULL DEFAULT false",
+        "hide_blocked_users": "BOOLEAN NOT NULL DEFAULT false",
     },
     "rules": {
         "applies_to": "VARCHAR(16) NOT NULL DEFAULT 'comments'",

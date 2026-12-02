@@ -10,6 +10,7 @@ from .config import Settings
 from .google import GoogleClient
 from .instagram import InstagramClient, InstagramError, is_auth_error
 from .matcher import clean_username, contains_blocked_word, find_matching_rule, render_message
+from .moderation import Verdict, is_on, judge, repeat_key, settings_of
 from .plan import allowance, mark_referral_qualified
 from .models import (
     INSTAGRAM_ACCOUNTS_PER_USER,
@@ -17,6 +18,7 @@ from .models import (
     Activity,
     ProcessedComment,
     ProcessedMessage,
+    RecentComment,
     Rule,
     User,
     as_utc,
@@ -27,7 +29,9 @@ from .security import TokenCipher
 log = logging.getLogger("reeldm")
 
 PROCESSED_COMMENT_TTL = timedelta(days=8)  # private replies are only allowed for 7 days
-PROCESSED_MESSAGE_TTL = timedelta(days=2)  # a DM can only be answered inside a 24-hour window
+PROCESSED_MESSAGE_TTL = timedelta(days=2)
+RECENT_COMMENT_TTL = timedelta(days=2)
+REPEAT_WINDOW = timedelta(hours=24)  # a DM can only be answered inside a 24-hour window
 # One person asking three things in a row shouldn't get three automatic DMs. This holds
 # for every source (comments, DMs, stories), on top of each account's own cooldown.
 REPLIES_PER_PERSON_PER_HOUR = 3
@@ -167,6 +171,11 @@ def handle_comment(ctx: AppContext, ig_user_id: str, comment: dict) -> None:
         account = db.get(Account, ig_user_id)
         if account is None:
             return
+        # Moderation first: a comment that gets hidden or deleted is never answered
+        verdict = moderate(db, account, comment_id, commenter_id, commenter.get("username"), text)
+        if verdict:
+            act_on_comment(ctx, db, account, comment_id, media_id, commenter, text, verdict)
+            return
         rules = db.scalars(select(Rule).where(Rule.ig_user_id == ig_user_id)).all()
         rule = find_matching_rule(rules, media_id, text)
         if rule is None:
@@ -221,6 +230,95 @@ def handle_comment(ctx: AppContext, ig_user_id: str, comment: dict) -> None:
             account.token_invalid = token_is_dead(exc)
         db.add(activity)
         db.commit()
+
+
+def moderate(
+    db: Session, account: Account, comment_id: str, commenter_id: str, username: str | None, text: str
+) -> Verdict | None:
+    """Should this comment be hidden or deleted? Also remembers it, to spot repeats."""
+    settings = settings_of(account)
+    if not is_on(settings):
+        return None
+    is_repeat = False
+    # A redelivered comment was already judged; it isn't a repeat of the ones after it
+    if settings.repeats and commenter_id and db.get(RecentComment, comment_id) is None:
+        key = repeat_key(text)
+        is_repeat = bool(
+            db.scalar(
+                select(func.count())
+                .select_from(RecentComment)
+                .where(
+                    RecentComment.ig_user_id == account.ig_user_id,
+                    RecentComment.commenter_id == commenter_id,
+                    RecentComment.text_key == key,
+                    RecentComment.comment_id != comment_id,
+                    RecentComment.created_at >= utcnow() - REPEAT_WINDOW,
+                )
+            )
+        )
+        try:
+            db.add(RecentComment(comment_id=comment_id, ig_user_id=account.ig_user_id, commenter_id=commenter_id, text_key=key))
+            db.commit()
+        except IntegrityError:
+            db.rollback()  # delivered twice at the same moment
+    return judge(settings, text, username, is_repeat)
+
+
+def act_on_comment(
+    ctx: AppContext,
+    db: Session,
+    account: Account,
+    comment_id: str,
+    media_id: str | None,
+    commenter: dict,
+    text: str,
+    verdict: Verdict,
+) -> None:
+    """Hide or delete a comment, once, and log it."""
+    try:
+        db.add(ProcessedComment(comment_id=comment_id, ig_user_id=account.ig_user_id))
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        return  # Meta delivered it twice; it was handled the first time
+    activity = Activity(
+        ig_user_id=account.ig_user_id,
+        comment_id=comment_id,
+        media_id=media_id,
+        username=commenter.get("username"),
+        sender_id=str(commenter.get("id") or "") or None,
+        comment_text=text[:2000],
+        error=verdict.reason,
+    )
+    try:
+        token = ctx.cipher.decrypt(account.access_token_encrypted)
+        if verdict.action == "delete":
+            ctx.ig.delete_comment(token, comment_id)
+            activity.status = "deleted"
+        else:
+            ctx.ig.hide_comment(token, comment_id)
+            activity.status = "hidden"
+    except (InstagramError, ValueError) as exc:
+        log.warning("Could not %s comment %s: %s", verdict.action, comment_id, exc)
+        activity.status = "failed"
+        activity.error = f"Could not {verdict.action} this comment ({verdict.reason}): {exc}"
+        account.token_invalid = token_is_dead(exc)
+    db.add(activity)
+    db.commit()
+
+
+def unhide_comment(ctx: AppContext, ig_user_id: str, activity_id: int) -> Activity | None:
+    """Undo a hide from the activity log. Returns the updated entry, or None if not found."""
+    with ctx.sessions() as db:
+        entry = db.get(Activity, activity_id)
+        if entry is None or entry.ig_user_id != ig_user_id or entry.status != "hidden":
+            return None
+        account = db.get(Account, ig_user_id)
+        ctx.ig.hide_comment(ctx.cipher.decrypt(account.access_token_encrypted), entry.comment_id, hide=False)
+        entry.status = "unhidden"
+        db.commit()
+        db.refresh(entry)
+        return entry
 
 
 def message_source(message: dict) -> str:
@@ -437,6 +535,7 @@ def delete_account_data(ctx: AppContext, user_id: str) -> bool:
         for account in accounts:
             db.execute(delete(ProcessedComment).where(ProcessedComment.ig_user_id == account.ig_user_id))
             db.execute(delete(ProcessedMessage).where(ProcessedMessage.ig_user_id == account.ig_user_id))
+            db.execute(delete(RecentComment).where(RecentComment.ig_user_id == account.ig_user_id))
             db.execute(delete(Activity).where(Activity.ig_user_id == account.ig_user_id))
             db.execute(delete(Rule).where(Rule.ig_user_id == account.ig_user_id))
             db.delete(account)
@@ -468,6 +567,7 @@ def account_stats(db: Session, ig_user_id: str) -> dict:
         "total_sent": int(total or 0),
         "sent_7d": by_status.get("sent", 0),
         "failed_7d": by_status.get("failed", 0),
+        "moderated_7d": by_status.get("hidden", 0) + by_status.get("deleted", 0),
     }
 
 
@@ -503,5 +603,6 @@ def cleanup_old_rows(ctx: AppContext, now: datetime | None = None) -> None:
     with ctx.sessions() as db:
         db.execute(delete(ProcessedComment).where(ProcessedComment.created_at < now - PROCESSED_COMMENT_TTL))
         db.execute(delete(ProcessedMessage).where(ProcessedMessage.created_at < now - PROCESSED_MESSAGE_TTL))
+        db.execute(delete(RecentComment).where(RecentComment.created_at < now - RECENT_COMMENT_TTL))
         db.execute(delete(Activity).where(Activity.created_at < now - ACTIVITY_RETENTION))
         db.commit()
