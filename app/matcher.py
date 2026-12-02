@@ -137,6 +137,8 @@ def find_matching_rule(
         r
         for r in rules
         if r.enabled
+        # spam filters remove comments; they never answer one
+        and (getattr(r, "action", None) or "reply") == "reply"
         and rule_applies_to(r, source)
         and (r.media_id is None or r.media_id == media_id)
         and rule_matches_text(r, text)

@@ -19,6 +19,7 @@ from .security import TokenCipher
 from .services import (
     AppContext,
     cleanup_old_rows,
+    move_account_moderation_to_filters,
     refresh_expiring_tokens,
     resubscribe_outdated_accounts,
 )
@@ -59,6 +60,7 @@ def create_app(
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         await run_in_threadpool(create_tables, engine)
+        await run_in_threadpool(move_account_moderation_to_filters, ctx)
         task = None
         if run_background_jobs:
 

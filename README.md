@@ -10,7 +10,7 @@ What this service does:
   person who connected it; nobody else can connect it, and the free plan allows one per person.
   Accounts connected before Google sign-in existed are claimed by the first signed-in person to reconnect them.
 - **Instagram connect** (OAuth). Long-lived tokens are encrypted in the database and refreshed automatically.
-- **The free plan** ([app/plan.py](app/plan.py)): 5 active automations, 1,500 delivered replies a month
+- **The free plan** ([app/plan.py](app/plan.py)): 50 active automations, 1,500 delivered replies a month
   (reset on the 1st, India time) with 500 grace replies before anything stops, a "Need more replies?"
   answer saved per person, and invite links worth +500 a month to both shops (up to +2,000) once the
   invited shop sends its first real reply, for as long as it stays connected.
@@ -21,13 +21,16 @@ What this service does:
   per account, a cooldown before anyone is answered again, blocked words and blocked usernames
   (`PUT /api/account/safety`); and never more than 3 replies to one person an hour. What it holds
   back is logged as `skipped` with the reason, and doesn't count towards the monthly replies.
-- **Comment moderation** (`app/moderation.py`): per account, hide or delete new comments on the
-  account's posts that contain chosen words (matched like keywords), links or phone numbers, tag 3+
-  accounts, repeat the same text from the same person within 24 hours (`recent_comments`, kept two
-  days), or come from a blocked username. All off by default; hide is the default action. Runs before
-  any automation, so a removed comment is never answered. Logged as `hidden` / `deleted` with the
-  reason; `POST /api/activity/{id}/unhide` shows a hidden one again. Uses `instagram_manage_comments`,
-  which the app already has. Instagram offers no API to block, restrict or report an account.
+- **Spam filters** (`app/moderation.py`): automations with `action` "hide" or "delete" instead of
+  "reply". A filter listens on comments, on one reel or all of them, and catches a comment by its
+  keywords (matched like reply keywords) and by `catches`: links or phone numbers, tagging 3+ accounts,
+  the same text from the same person within 24 hours (`recent_comments`, kept two days), or a username
+  on the account's blocked list. Pinned-to-this-reel beats all-reels, then the oldest wins. Filters
+  run before any reply automation, so a removed comment is never answered. Logged as `hidden` /
+  `deleted` with the reason; `POST /api/activity/{id}/unhide` shows a hidden one again. Uses
+  `instagram_manage_comments`, which the app already has. The first release's account-wide
+  moderation settings are turned into one filter on startup. Instagram offers no API to block,
+  restrict or report an account.
 - **Likes can't trigger anything**: Instagram sends apps no event when someone likes a post.
 - **Webhook** `/webhook`: verifies Meta's signature, then answers each matching comment **exactly once**
   using Instagram's Private Replies API (with an optional public reply), and each matching DM exactly once
@@ -46,7 +49,7 @@ Follower DMs "how much?"       →  Instagram  →  POST /webhook (signed)
 Follower replies to a story     →  same as a DM, but story automations go first (then DM ones)
 Follower mentions you in a story →  answered by a story-mention automation (no keywords to match)
 
-Every comment first passes comment moderation (hide/delete spam), then every match passes spam
+Every comment first passes the spam filters (hide/delete), then every match passes spam
 control (blocked, once per person, cooldown, hourly cap) before sending.
 ```
 

@@ -52,6 +52,8 @@ ADDED_COLUMNS: dict[str, dict[str, str]] = {
     "rules": {
         "applies_to": "VARCHAR(16) NOT NULL DEFAULT 'comments'",
         "once_per_person": "BOOLEAN NOT NULL DEFAULT false",
+        "action": "VARCHAR(8) NOT NULL DEFAULT 'reply'",
+        "catches": "JSON NOT NULL DEFAULT '[]'",
     },
     "activity": {
         "source": "VARCHAR(8) NOT NULL DEFAULT 'comment'",

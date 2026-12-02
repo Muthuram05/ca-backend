@@ -108,14 +108,7 @@ def test_skipped_replies_do_not_use_the_monthly_allowance(logged_in, dm_route):
     assert logged_in.get("/api/me").json()["plan"]["replies_used"] == 1
 
 
-MODERATION_OFF = {
-    "moderation_words": [],
-    "moderation_action": "hide",
-    "hide_links": False,
-    "hide_mention_spam": False,
-    "hide_repeats": False,
-    "hide_blocked_users": False,
-}
+MODERATION_OFF: dict = {}  # spam comments are handled by spam filter automations now
 
 
 def test_safety_settings_round_trip(logged_in):
@@ -141,9 +134,9 @@ def test_safety_settings_round_trip(logged_in):
 
 
 def test_saving_part_of_the_settings_keeps_the_rest(logged_in):
-    logged_in.put("/api/account/safety", json={"hide_links": True, "blocked_words": "scam"})
+    logged_in.put("/api/account/safety", json={"blocked_users": "@bot", "blocked_words": "scam"})
     got = logged_in.put("/api/account/safety", json={"reply_cooldown_minutes": 10}).json()["safety"]
-    assert got["hide_links"] is True and got["blocked_words"] == ["scam"] and got["reply_cooldown_minutes"] == 10
+    assert got["blocked_users"] == ["bot"] and got["blocked_words"] == ["scam"] and got["reply_cooldown_minutes"] == 10
 
 
 def test_blocked_words_and_users_are_skipped(logged_in, ctx, dm_route):

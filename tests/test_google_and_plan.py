@@ -7,7 +7,7 @@ import pytest
 
 from app.google import TOKEN_URL
 from app.models import Account, Activity, PlanInterest, Rule, User
-from app.plan import month_window, usage
+from app.plan import ACTIVE_AUTOMATIONS, month_window, usage
 from app.services import handle_comment
 from conftest import GOOGLE_PROFILE, IG_USER_ID, google_login, login, make_rule
 
@@ -144,14 +144,15 @@ def test_delete_account_removes_the_person_too(logged_in, ctx):
 # ---------- the plan: automations ----------
 
 
-def test_five_automations_run_at_once(logged_in):
-    rules = [make_rule(logged_in, keywords=f"k{i}") for i in range(5)]
-    sixth = logged_in.post("/api/rules", json={"keywords": "k6", "dm_message": "hi"})
-    assert sixth.status_code == 409
-    assert "Pause one" in sixth.json()["detail"]
+def test_fifty_automations_run_at_once(logged_in):
+    assert ACTIVE_AUTOMATIONS == 50
+    rules = [make_rule(logged_in, keywords=f"k{i}") for i in range(ACTIVE_AUTOMATIONS)]
+    one_more = logged_in.post("/api/rules", json={"keywords": "k-extra", "dm_message": "hi"})
+    assert one_more.status_code == 409
+    assert "Pause one" in one_more.json()["detail"]
 
     # Paused ones don't count
-    paused = logged_in.post("/api/rules", json={"keywords": "k6", "dm_message": "hi", "enabled": False})
+    paused = logged_in.post("/api/rules", json={"keywords": "k-paused", "dm_message": "hi", "enabled": False})
     assert paused.status_code == 201
     assert logged_in.patch(f"/api/rules/{paused.json()['id']}", json={"enabled": True}).status_code == 409
     logged_in.patch(f"/api/rules/{rules[0]['id']}", json={"enabled": False})
@@ -159,7 +160,7 @@ def test_five_automations_run_at_once(logged_in):
     # Re-enabling via a full edit is checked the same way
     again = logged_in.put(f"/api/rules/{rules[0]['id']}", json={"keywords": "k0", "dm_message": "hi", "enabled": True})
     assert again.status_code == 409
-    assert logged_in.get("/api/me").json()["plan"]["active_automations"] == 5
+    assert logged_in.get("/api/me").json()["plan"]["active_automations"] == ACTIVE_AUTOMATIONS
 
 
 # ---------- the plan: replies ----------

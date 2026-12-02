@@ -1,6 +1,6 @@
 """The free plan, and the one place its numbers live.
 
-  1 Instagram account · 5 active automations (paused ones don't count)
+  1 Instagram account · 50 active automations (paused ones don't count)
   1,500 delivered replies a month, reset on the 1st (India time)
   a notice at 80%, and replies keep flowing for a further 500, so a reel that takes off
   is never cut off mid-evening
@@ -19,7 +19,7 @@ from .models import Account, Activity, PlanInterest, Rule, User, utcnow
 REPLIES_PER_MONTH = 1500
 GRACE_REPLIES = 500  # delivered past the limit before anything stops
 NOTICE_AT = 0.8
-ACTIVE_AUTOMATIONS = 5
+ACTIVE_AUTOMATIONS = 50
 REFERRAL_BONUS = 500
 REFERRAL_BONUS_MAX = 2000
 

@@ -60,7 +60,7 @@ def test_create_list_update_toggle_delete_rule(logged_in):
         ({"keywords": "link", "dm_message": "   "}, "can't be empty"),
         ({"keywords": "link", "dm_message": "x" * 1001}, "1000"),
         ({"keywords": "link", "dm_message": "hi", "match_type": "regex"}, "match_type"),
-        ({"keywords": "link"}, "dm_message"),
+        ({"keywords": "link"}, "can't be empty"),
     ],
 )
 def test_rule_validation(logged_in, body, message):

@@ -10,7 +10,7 @@ from .config import Settings
 from .google import GoogleClient
 from .instagram import InstagramClient, InstagramError, is_auth_error
 from .matcher import clean_username, contains_blocked_word, find_matching_rule, render_message
-from .moderation import Verdict, is_on, judge, repeat_key, settings_of
+from .moderation import Verdict, find_filter, is_filter, legacy_filter, repeat_key
 from .plan import allowance, mark_referral_qualified
 from .models import (
     INSTAGRAM_ACCOUNTS_PER_USER,
@@ -171,12 +171,12 @@ def handle_comment(ctx: AppContext, ig_user_id: str, comment: dict) -> None:
         account = db.get(Account, ig_user_id)
         if account is None:
             return
-        # Moderation first: a comment that gets hidden or deleted is never answered
-        verdict = moderate(db, account, comment_id, commenter_id, commenter.get("username"), text)
+        rules = db.scalars(select(Rule).where(Rule.ig_user_id == ig_user_id)).all()
+        # Spam filters first: a comment that gets hidden or deleted is never answered
+        verdict = moderate(db, account, list(rules), comment_id, media_id, commenter_id, commenter.get("username"), text)
         if verdict:
             act_on_comment(ctx, db, account, comment_id, media_id, commenter, text, verdict)
             return
-        rules = db.scalars(select(Rule).where(Rule.ig_user_id == ig_user_id)).all()
         rule = find_matching_rule(rules, media_id, text)
         if rule is None:
             return
@@ -233,15 +233,24 @@ def handle_comment(ctx: AppContext, ig_user_id: str, comment: dict) -> None:
 
 
 def moderate(
-    db: Session, account: Account, comment_id: str, commenter_id: str, username: str | None, text: str
+    db: Session,
+    account: Account,
+    rules: list[Rule],
+    comment_id: str,
+    media_id: str | None,
+    commenter_id: str,
+    username: str | None,
+    text: str,
 ) -> Verdict | None:
-    """Should this comment be hidden or deleted? Also remembers it, to spot repeats."""
-    settings = settings_of(account)
-    if not is_on(settings):
+    """The spam filter that hides or deletes this comment, if any. Also remembers the
+    comment when a filter looks for repeats."""
+    filters = [r for r in rules if r.enabled and is_filter(r)]
+    if not filters:
         return None
     is_repeat = False
     # A redelivered comment was already judged; it isn't a repeat of the ones after it
-    if settings.repeats and commenter_id and db.get(RecentComment, comment_id) is None:
+    wants_repeats = any("repeats" in (r.catches or []) for r in filters)
+    if wants_repeats and commenter_id and db.get(RecentComment, comment_id) is None:
         key = repeat_key(text)
         is_repeat = bool(
             db.scalar(
@@ -261,7 +270,7 @@ def moderate(
             db.commit()
         except IntegrityError:
             db.rollback()  # delivered twice at the same moment
-    return judge(settings, text, username, is_repeat)
+    return find_filter(filters, media_id, text, username, is_repeat, account.blocked_users or [])
 
 
 def act_on_comment(
@@ -289,6 +298,8 @@ def act_on_comment(
         sender_id=str(commenter.get("id") or "") or None,
         comment_text=text[:2000],
         error=verdict.reason,
+        rule_id=verdict.rule.id if verdict.rule else None,
+        rule_name=verdict.rule.name if verdict.rule else None,
     )
     try:
         token = ctx.cipher.decrypt(account.access_token_encrypted)
@@ -298,6 +309,8 @@ def act_on_comment(
         else:
             ctx.ig.hide_comment(token, comment_id)
             activity.status = "hidden"
+        if verdict.rule is not None:
+            verdict.rule.sent_count = (verdict.rule.sent_count or 0) + 1
     except (InstagramError, ValueError) as exc:
         log.warning("Could not %s comment %s: %s", verdict.action, comment_id, exc)
         activity.status = "failed"
@@ -305,6 +318,36 @@ def act_on_comment(
         account.token_invalid = token_is_dead(exc)
     db.add(activity)
     db.commit()
+
+
+def move_account_moderation_to_filters(ctx: AppContext) -> int:
+    """The first release kept comment moderation per account; now it's a spam filter
+    automation. Turns any such settings into one filter on all reels, once."""
+    moved = 0
+    with ctx.sessions() as db:
+        for account in db.scalars(select(Account)).all():
+            spec = legacy_filter(account)
+            if spec is None:
+                continue
+            db.add(
+                Rule(
+                    ig_user_id=account.ig_user_id,
+                    name=spec["name"],
+                    action=spec["action"],
+                    keywords=spec["keywords"],
+                    catches=spec["catches"],
+                    match_type="contains",
+                    applies_to="comments",
+                    dm_message="",
+                    enabled=True,
+                    once_per_person=False,
+                )
+            )
+            account.moderation_words = []
+            account.hide_links = account.hide_mention_spam = account.hide_repeats = account.hide_blocked_users = False
+            moved += 1
+        db.commit()
+    return moved
 
 
 def unhide_comment(ctx: AppContext, ig_user_id: str, activity_id: int) -> Activity | None:

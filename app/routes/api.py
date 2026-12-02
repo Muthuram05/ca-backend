@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session
 from ..deps import current_account, current_user, get_ctx, get_db, user_account
 from ..instagram import InstagramError
 from ..matcher import clean_username, parse_keywords, preview
+from ..moderation import filter_name
 from ..models import Account, Activity, PlanInterest, Rule, User, as_utc, utcnow
 from ..plan import ACTIVE_AUTOMATIONS, active_automations, replies_this_month, usage
 from ..security import analytics_id
@@ -44,10 +45,14 @@ class RuleIn(BaseModel):
     match_type: Literal["contains", "exact", "any"] = "contains"
     applies_to: Literal["comments", "dms", "both", "story_replies", "story_mentions"] = "comments"
     keywords: list[str] | str = []
-    dm_message: str = Field(..., max_length=1000)
+    dm_message: str = Field("", max_length=1000)
     public_reply: str | None = Field(None, max_length=300)
     enabled: bool = True
     once_per_person: bool = True
+    # "reply", or "hide"/"delete" for a spam filter, which catches comments by its keywords
+    # and by `catches` (see moderation.py) and needs no DM
+    action: Literal["reply", "hide", "delete"] = "reply"
+    catches: list[Literal["links", "mentions", "repeats", "blocked"]] = []
 
     @field_validator("keywords", mode="after")
     @classmethod
@@ -61,6 +66,9 @@ class RuleIn(BaseModel):
 
     @model_validator(mode="after")
     def _check(self):
+        if self.action != "reply":
+            return self._check_filter()
+        self.catches = []
         if self.applies_to == "story_mentions":
             # A mention carries no words to match: every mention is answered
             self.match_type = "any"
@@ -80,6 +88,20 @@ class RuleIn(BaseModel):
         self.name = self.name or (", ".join(self.keywords) if self.keywords else ANY_NAME[self.applies_to])[:80]
         return self
 
+    def _check_filter(self):
+        """A spam filter: comments only, caught by words or by what's in them, no DM."""
+        self.applies_to = "comments"
+        self.match_type = "contains"
+        self.catches = list(dict.fromkeys(self.catches))
+        if not self.keywords and not self.catches:
+            raise ValueError("Add a word, or pick something to catch")
+        self.dm_message = ""
+        self.public_reply = None
+        self.once_per_person = False
+        self.media_id = self.media_id or None
+        self.name = self.name or filter_name(self.action, self.keywords, self.catches)
+        return self
+
 
 class RuleOut(BaseModel):
     id: str
@@ -94,6 +116,8 @@ class RuleOut(BaseModel):
     public_reply: str | None
     enabled: bool
     once_per_person: bool
+    action: str = "reply"
+    catches: list[str] = []
     sent_count: int
     created_at: datetime
 
@@ -104,17 +128,12 @@ COOLDOWNS = (0, 10, 60, 1440, 10080)
 
 
 class SafetyIn(BaseModel):
-    """Spam control for the whole account: replies, and comment moderation."""
+    """Reply limits for the whole account. (Spam comments are handled by spam filter
+    automations.)"""
 
     reply_cooldown_minutes: int = 0
     blocked_words: list[str] | str = []
     blocked_users: list[str] | str = []
-    moderation_words: list[str] | str = []
-    moderation_action: Literal["hide", "delete"] = "hide"
-    hide_links: bool = False
-    hide_mention_spam: bool = False
-    hide_repeats: bool = False
-    hide_blocked_users: bool = False
 
     @field_validator("reply_cooldown_minutes")
     @classmethod
@@ -123,7 +142,7 @@ class SafetyIn(BaseModel):
             raise ValueError(f"Pick one of {', '.join(map(str, COOLDOWNS))} minutes")
         return value
 
-    @field_validator("blocked_words", "moderation_words", mode="after")
+    @field_validator("blocked_words", mode="after")
     @classmethod
     def _words(cls, value):
         words = parse_keywords(value)
@@ -152,12 +171,6 @@ def _safety(account: Account) -> dict:
         "reply_cooldown_minutes": account.reply_cooldown_minutes or 0,
         "blocked_words": list(account.blocked_words or []),
         "blocked_users": list(account.blocked_users or []),
-        "moderation_words": list(account.moderation_words or []),
-        "moderation_action": account.moderation_action or "hide",
-        "hide_links": bool(account.hide_links),
-        "hide_mention_spam": bool(account.hide_mention_spam),
-        "hide_repeats": bool(account.hide_repeats),
-        "hide_blocked_users": bool(account.hide_blocked_users),
     }
 
 

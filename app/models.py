@@ -103,9 +103,8 @@ class Account(Base):
     blocked_words: Mapped[list[str]] = mapped_column(JSON, default=list)
     blocked_users: Mapped[list[str]] = mapped_column(JSON, default=list)
 
-    # Comment moderation: hide (or delete) comments on this account's posts that contain
-    # these words, links or phone numbers, tag 3+ accounts, repeat themselves, or come
-    # from a blocked account. All off until switched on.
+    # The first release's account-wide comment moderation. Spam filters are automations
+    # now (Rule.action); on startup these are turned into one filter and switched off.
     moderation_words: Mapped[list[str]] = mapped_column(JSON, default=list)
     moderation_action: Mapped[str] = mapped_column(String(8), default="hide", server_default="hide")
     hide_links: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"))
@@ -138,6 +137,12 @@ class Rule(Base):
     # Answer each person once with this automation, however often they comment "link".
     # Rules from before this existed keep their old behaviour (off).
     once_per_person: Mapped[bool] = mapped_column(Boolean, default=True, server_default=text("false"))
+    # "reply" answers with dm_message. "hide" or "delete" makes this a spam filter: it
+    # removes the comments it catches (by keywords and by `catches`) instead of answering.
+    action: Mapped[str] = mapped_column(String(8), default="reply", server_default="reply")
+    # For a spam filter: "links", "mentions", "repeats", "blocked" (see moderation.py)
+    catches: Mapped[list[str]] = mapped_column(JSON, default=list)
+    # Replies sent, or for a spam filter, comments removed
     sent_count: Mapped[int] = mapped_column(Integer, default=0)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
