@@ -1,8 +1,8 @@
-# ca-backend: StillTyping API
+# stilltyping-backend: StillTyping API
 
 Python (FastAPI) backend for **StillTyping**: when someone comments a keyword (like `link`)
 on an Instagram reel, or sends that keyword as a DM, they automatically get a reply.
-The React dashboard lives in [ca-frontend](https://github.com/admin-stilltyping/ca-frontend).
+The React dashboard lives in [stilltyping-frontend](https://github.com/admin-stilltyping/stilltyping-frontend).
 
 What this service does:
 
@@ -71,7 +71,7 @@ cp .env.example .env                 # fill in, see table below
 python -m app                        # http://localhost:8000  (API docs: /api/docs)
 ```
 
-Then run [ca-frontend](https://github.com/admin-stilltyping/ca-frontend) (`npm run dev`, port 5173)
+Then run [stilltyping-frontend](https://github.com/admin-stilltyping/stilltyping-frontend) (`npm run dev`, port 5173)
 and `ngrok http 5173`. Put the ngrok **https** URL in `BASE_URL` and open that URL in the browser.
 
 | Variable | Value |
@@ -87,7 +87,7 @@ and `ngrok http 5173`. Put the ngrok **https** URL in `BASE_URL` and open that U
 | `SESSION_SECRET` | `python -c "import secrets; print(secrets.token_hex(32))"` |
 | `TOKEN_ENCRYPTION_KEY` | `python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"` (keep it safe) |
 | `DATABASE_URL` | Supabase → **Connect** → **Transaction pooler** URI (port 6543) + `?sslmode=require` |
-| `FRONTEND_DIST` | Optional: path to a built ca-frontend, to serve both from this one app |
+| `FRONTEND_DIST` | Optional: path to a built stilltyping-frontend, to serve both from this one app |
 
 ## Finding the account
 
@@ -156,7 +156,7 @@ TEST_DATABASE_URL=postgresql://postgres:postgres@localhost:5432/reeldm_test pyte
 The tests cover login, the API, webhook-to-DM for comments, DMs, story replies and mentions,
 de-duplication, echo loops, spam control (once per person, cooldown, blocked words and users, hourly cap), matching (including Tamil and Hindi keywords), encryption, signatures, the
 column upgrade, maintenance jobs and static serving. CI runs both databases on every push.
-`tests/e2e_server.py` runs the app with a fake Instagram for ca-frontend's Playwright tests.
+`tests/e2e_server.py` runs the app with a fake Instagram for stilltyping-frontend's Playwright tests.
 
 ## Layout
 
