@@ -1,4 +1,4 @@
-"""Starts the real app with a fake Instagram, for the Playwright tests in ca-frontend/e2e.
+"""Starts the real app with a fake Instagram, for the Playwright tests in stilltyping-frontend/e2e.
 
     python tests/e2e_server.py   (serves on http://127.0.0.1:8765)
 

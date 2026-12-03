@@ -122,7 +122,7 @@ def create_app(
     app.include_router(api.router)
     app.include_router(webhook.router)
 
-    # Optionally serve a built ca-frontend from the same origin (single-service deploys, E2E tests).
+    # Optionally serve a built stilltyping-frontend from the same origin (single-service deploys, E2E tests).
     # Normally the frontend is hosted separately and proxies /api, /auth and /webhook to this app.
     dist = settings.frontend_dist.resolve() if settings.frontend_dist else None
     if dist and (dist / "index.html").exists():

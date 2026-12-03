@@ -6,7 +6,7 @@ services:
     plan: free
     healthCheckPath: /healthz
     envVars:
-      - key: BASE_URL          # the FRONTEND's public URL, e.g. https://ca-frontend.netlify.app
+      - key: BASE_URL          # the FRONTEND's public URL, e.g. https://stilltyping-frontend.netlify.app
         sync: false
       - key: IG_APP_ID
         sync: false

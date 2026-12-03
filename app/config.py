@@ -58,7 +58,7 @@ class Settings:
     @property
     def site_url(self) -> str:
         return self.site_urls[0] if self.site_urls else ""
-    # Optional: folder with a built ca-frontend (npm run build) to serve from this same app
+    # Optional: folder with a built stilltyping-frontend (npm run build) to serve from this same app
     frontend_dist: Path | None = None
 
     @property
