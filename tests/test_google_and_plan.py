@@ -149,7 +149,7 @@ def test_fifty_automations_run_at_once(logged_in):
     rules = [make_rule(logged_in, keywords=f"k{i}") for i in range(ACTIVE_AUTOMATIONS)]
     one_more = logged_in.post("/api/rules", json={"keywords": "k-extra", "dm_message": "hi"})
     assert one_more.status_code == 409
-    assert "Pause one" in one_more.json()["detail"]
+    assert "support@stilltyping.in" in one_more.json()["detail"]
 
     # Paused ones don't count
     paused = logged_in.post("/api/rules", json={"keywords": "k-paused", "dm_message": "hi", "enabled": False})

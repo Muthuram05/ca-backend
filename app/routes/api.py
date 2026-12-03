@@ -343,7 +343,7 @@ def _check_room(db: Session, account: Account) -> None:
     if active_automations(db, account.ig_user_id) >= ACTIVE_AUTOMATIONS:
         raise HTTPException(
             status_code=409,
-            detail=f"The free plan runs {ACTIVE_AUTOMATIONS} automations at once. Pause one to switch this on.",
+            detail="You've switched on a lot of automations. To run more, email support@stilltyping.in and we'll raise it for you.",
         )
 
 
