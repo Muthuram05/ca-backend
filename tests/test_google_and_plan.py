@@ -37,6 +37,11 @@ def test_google_sign_in_creates_a_user_without_instagram(client, google_mock, ct
     session = client.get("/api/session").json()
     assert session["user"]["email"] == "shop@example.com"
     assert session["account"] is None
+    # Analytics has to identify someone from the moment they sign in, before any
+    # Instagram account exists, and must never receive the raw user id.
+    analytics = session["user"]["analytics_id"]
+    assert analytics and len(analytics) == 32
+    assert session["user"]["id"] not in analytics
     assert client.get("/api/me").status_code == 409
     assert client.get("/api/rules").status_code == 409
     with ctx.sessions() as db:

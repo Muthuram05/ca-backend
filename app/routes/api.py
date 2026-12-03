@@ -235,8 +235,17 @@ def _me(db: Session, account: Account, secret: str = "", base_url: str = "") -> 
     }
 
 
-def _user(user: User) -> dict:
-    return {"id": user.id, "email": user.email, "name": user.name, "picture_url": user.picture_url}
+def _user(user: User, secret: str = "") -> dict:
+    return {
+        "id": user.id,
+        "email": user.email,
+        "name": user.name,
+        "picture_url": user.picture_url,
+        # The same one-way hash _me uses, over the user id instead of the Instagram one.
+        # Analytics identifies a person from the moment they sign in, which is before any
+        # Instagram account exists, and keeps identifying them by this afterwards.
+        "analytics_id": analytics_id(secret, user.id),
+    }
 
 
 @router.get("/session")
@@ -244,7 +253,7 @@ def session(db: Session = Depends(get_db), user: User = Depends(current_user), c
     """Who is signed in, and their Instagram account once it is connected (else null)."""
     account = user_account(db, user)
     return {
-        "user": _user(user),
+        "user": _user(user, ctx.settings.session_secret),
         "account": _me(db, account, ctx.settings.session_secret, ctx.settings.base_url) if account else None,
     }
 
